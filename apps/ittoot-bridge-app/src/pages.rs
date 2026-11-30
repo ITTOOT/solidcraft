@@ -692,6 +692,9 @@ impl App {
             ui.label(RichText::new("Model").heading());
             ui.label(RichText::new("The machine as parts and joints, built from the sizes in Equipment. Each joint follows a PLC signal.").color(DIM));
         });
+        // The model standard: ONE setting, saved where every agent and MCP reads it; the library sources it selects from
+        self.model_standard_panel(ui);
+        ui.add_space(6.0);
         if !self.hide_job {
             self.job_panel(ui);
             ui.add_space(6.0);
@@ -800,10 +803,6 @@ impl App {
             scene(ui, w, h, &plan, &pose, true, &colours);
             scene(ui, w, h, &plan, &pose, false, &colours);
         });
-
-        // The model standard: ONE setting, saved where every agent and MCP reads it; the library sources it selects from
-        ui.add_space(8.0);
-        self.model_standard_panel(ui);
 
         // Solidcraft: one panel per model target, with + for another
         ui.add_space(8.0);
@@ -1058,8 +1057,8 @@ impl App {
                     std = ModelStandard::from_level(level);
                     changed = true;
                 }
-                ui.label(RichText::new(std.what()).color(DIM));
             });
+            ui.label(RichText::new(std.what()).color(DIM));
             egui::CollapsingHeader::new(RichText::new("Library sources (parts the tools select from)").color(DIM)).id_salt("twin-sources").default_open(false).show(ui, |ui| {
                 ui.label(RichText::new("The core repo lists the ITTOOT category repos. Add your own: a local folder, a git repository, or a free-component site (its licence is recorded first). Parts under GPL / LGPL / AGPL are never used.").color(DIM));
                 for (i, s) in self.settings.library_sources.iter_mut().enumerate() {
