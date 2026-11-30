@@ -801,6 +801,10 @@ impl App {
             scene(ui, w, h, &plan, &pose, false, &colours);
         });
 
+        // The model standard: ONE setting, saved where every agent and MCP reads it; the library sources it selects from
+        ui.add_space(8.0);
+        self.model_standard_panel(ui);
+
         // Solidcraft: one panel per model target, with + for another
         ui.add_space(8.0);
         self.ensure_models();
@@ -1027,6 +1031,84 @@ impl App {
             }
         }
         self.save_models();
+    }
+
+    /// The Model standard panel: four buttons and a slider for ONE setting (basic / standard / detailed / cad-import), and the
+    /// library sources the tools select parts from. Both are written to the shared folder so every agent and MCP reads them.
+    fn model_standard_panel(&mut self, ui: &mut Ui) {
+        use ittoot_bridge::twinlib::{self, LibrarySource, ModelStandard, SOURCE_KINDS};
+        let dir = twinlib::shared_dir();
+        let mut std = self.settings.model_standard;
+        let mut level = std.level();
+        let mut changed = false;
+        let mut sources_changed = false;
+        let mut remove: Option<usize> = None;
+        panel(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Model standard").strong());
+                for s in ModelStandard::ALL {
+                    if ui.selectable_label(std == s, s.label()).on_hover_text(s.what()).clicked() {
+                        std = s;
+                        level = s.level();
+                        changed = true;
+                    }
+                }
+                ui.separator();
+                if ui.add(egui::Slider::new(&mut level, 0..=3).show_value(false)).on_hover_text("Basic, standard, detailed, CAD import").changed() {
+                    std = ModelStandard::from_level(level);
+                    changed = true;
+                }
+                ui.label(RichText::new(std.what()).color(DIM));
+            });
+            egui::CollapsingHeader::new(RichText::new("Library sources (parts the tools select from)").color(DIM)).id_salt("twin-sources").default_open(false).show(ui, |ui| {
+                ui.label(RichText::new("The core repo lists the ITTOOT category repos. Add your own: a local folder, a git repository, or a free-component site (its licence is recorded first). Parts under GPL / LGPL / AGPL are never used.").color(DIM));
+                for (i, s) in self.settings.library_sources.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        sources_changed |= ui.checkbox(&mut s.enabled, "").changed();
+                        sources_changed |= ui.add_sized([110.0, 24.0], egui::TextEdit::singleline(&mut s.id).hint_text("id")).changed();
+                        egui::ComboBox::from_id_salt(("twin-kind", i)).selected_text(s.kind.clone()).width(70.0).show_ui(ui, |ui| {
+                            for k in SOURCE_KINDS {
+                                sources_changed |= ui.selectable_value(&mut s.kind, k.to_string(), k).changed();
+                            }
+                        });
+                        sources_changed |= ui.add_sized([360.0, 24.0], egui::TextEdit::singleline(&mut s.path).hint_text("folder, repository address or site address")).changed();
+                        if s.kind == "site" {
+                            sources_changed |= ui.add_sized([110.0, 24.0], egui::TextEdit::singleline(&mut s.licence).hint_text("licence")).changed();
+                        }
+                        if ui.button("x").clicked() {
+                            remove = Some(i);
+                        }
+                        if let Some(p) = s.problem() {
+                            chip(ui, &p, WARN);
+                        }
+                    });
+                }
+                if ui.button("+ Add a source").clicked() {
+                    let n = self.settings.library_sources.len() + 1;
+                    self.settings.library_sources.push(LibrarySource::new(&format!("source{n}"), "local", ""));
+                    sources_changed = true;
+                }
+            });
+        });
+        if let Some(i) = remove {
+            self.settings.library_sources.remove(i);
+            sources_changed = true;
+        }
+        if changed {
+            self.settings.model_standard = std;
+        }
+        // written whenever it differs from what is on disk, so a hand-edited or missing shared file is put right too
+        let synced_id = ui.make_persistent_id("twin-standard-synced");
+        let synced: bool = ui.data(|d| d.get_temp(synced_id)).unwrap_or(false);
+        if !synced {
+            ui.data_mut(|d| d.insert_temp(synced_id, true));
+        }
+        if (changed || (!synced && twinlib::read_standard(&dir) != Some(self.settings.model_standard))) && twinlib::write_standard(&dir, self.settings.model_standard).is_err() {
+            ui.label(RichText::new(format!("could not save the model standard in {}", dir.display())).color(WARN));
+        }
+        if sources_changed && twinlib::write_sources(&dir, &self.settings.library_sources).is_err() {
+            ui.label(RichText::new(format!("could not save the library sources in {}", dir.display())).color(WARN));
+        }
     }
 
     /// Keep the settings and the model tokens on disk as they change (written atomically).

@@ -606,9 +606,10 @@ impl App {
             .collect();
         let spec = serde_json::json!({"name": title, "application": application, "stations": list, "transporters": [{"id": "A", "serves": "all"}]});
         let output_dir = out.display().to_string();
+        let standard = self.settings.model_standard.name();
         self.design_msg = "asking the design agent...".into();
         self.design_job = Some(Job::spawn(move || {
-            let r = designwork::post(&url, "/api/design", &serde_json::json!({"project": project, "spec": spec, "output_dir": output_dir}), false)?;
+            let r = designwork::post(&url, "/api/design", &serde_json::json!({"project": project, "spec": spec, "output_dir": output_dir, "model_standard": standard}), false)?;
             let folder = r["folder"].as_str().ok_or("the agent gave no folder")?.to_string();
             load_design_dir(std::path::Path::new(&folder)).map(|(d, s)| (d, s, folder)).ok_or_else(|| "the design files could not be read".to_string())
         }));

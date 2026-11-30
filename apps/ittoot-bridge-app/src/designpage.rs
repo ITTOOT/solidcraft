@@ -241,8 +241,9 @@ impl App {
             let points = ctx["points_file"].as_str().unwrap_or("").to_string();
             let out = self.settings.job.design_dir(&project).map(|d| d.display().to_string());
             let (title, app) = (self.settings.job.title(), self.settings.job.application().to_string());
+            let standard = self.settings.model_standard.name();
             self.design.conversation.push((true, format!("(design from the IO list: {} channels)", self.io.points.len())));
-            self.design.design_job = Some(Job::spawn(move || designwork::post(&u, "/api/design/from-io", &json!({"project": project, "points_file": points, "detail": detail, "output_dir": out, "spec": {"name": title, "application": app}}), false)));
+            self.design.design_job = Some(Job::spawn(move || designwork::post(&u, "/api/design/from-io", &json!({"project": project, "points_file": points, "detail": detail, "output_dir": out, "model_standard": standard, "spec": {"name": title, "application": app}}), false)));
         }
 
         // the conversation and what the agent did
