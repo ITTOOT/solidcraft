@@ -122,13 +122,14 @@ impl App {
                 let position = positions(&plan, &slot.bindings, &self.live);
                 track_speeds(&mut slot.track, &mut slot.moved_at, &mut slot.speeds, &position);
                 slot.shades = devices::shades(&plan, &Motion { position: &position, speed: &slot.speeds, live: &self.live, keys: &self.all_keys });
-                let colour_key: String = slot.shades.iter().map(|s| format!("{:?}", s.rgb)).collect();
+                let testing = self.settings.model_look.is_testing();
+                let colour_key: String = if testing { slot.shades.iter().map(|s| format!("{:?}", s.rgb)).collect() } else { "production".to_string() };
                 if colour_key != slot.colour_sent {
                     slot.colour_sent = colour_key;
                     if let Some(r) = self.runs.get(&id)
                         && let (Some(link), true) = (&r.link, r.push_live)
                     {
-                        link.send(work::PushMsg::Colour(devices::colour_commands(&plan, &slot.shades)));
+                        link.send(work::PushMsg::Colour(devices::colour_commands(&plan, if testing { &slot.shades } else { &[] })));
                     }
                 }
             }

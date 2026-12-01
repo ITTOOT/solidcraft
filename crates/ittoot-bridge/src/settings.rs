@@ -60,13 +60,16 @@ pub struct BridgeSettings {
     /// Twin library sources the user added (local folders, git repositories, free-component site mirrors), beside the core repo's own.
     #[serde(default)]
     pub library_sources: Vec<crate::twinlib::LibrarySource>,
+    /// The look: production (real materials) or testing (parts also coloured by what they are doing). Also written for every tool to read.
+    #[serde(default)]
+    pub model_look: crate::twinlib::ModelLook,
 }
 
 pub const CURRENT_VERSION: u32 = 1;
 
 impl Default for BridgeSettings {
     fn default() -> Self {
-        BridgeSettings { version: CURRENT_VERSION, projects: Vec::new(), document_folders: Vec::new(), areas: Vec::new(), connections: Vec::new(), overrides: Default::default(), active_link: None, bindings: Default::default(), models: Vec::new(), active_model: None, design_agent: String::new(), design_model_dir: String::new(), job: Default::default(), physics: Default::default(), model_project: None, project_links: Default::default(), model_standard: Default::default(), library_sources: Vec::new() }
+        BridgeSettings { version: CURRENT_VERSION, projects: Vec::new(), document_folders: Vec::new(), areas: Vec::new(), connections: Vec::new(), overrides: Default::default(), active_link: None, bindings: Default::default(), models: Vec::new(), active_model: None, design_agent: String::new(), design_model_dir: String::new(), job: Default::default(), physics: Default::default(), model_project: None, project_links: Default::default(), model_standard: Default::default(), library_sources: Vec::new(), model_look: Default::default() }
     }
 }
 

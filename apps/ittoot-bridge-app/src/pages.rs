@@ -1035,9 +1035,10 @@ impl App {
     /// The Model standard panel: four buttons and a slider for ONE setting (basic / standard / detailed / cad-import), and the
     /// library sources the tools select parts from. Both are written to the shared folder so every agent and MCP reads them.
     fn model_standard_panel(&mut self, ui: &mut Ui) {
-        use ittoot_bridge::twinlib::{self, LibrarySource, ModelStandard, SOURCE_KINDS};
+        use ittoot_bridge::twinlib::{self, LibrarySource, ModelLook, ModelStandard, SOURCE_KINDS};
         let dir = twinlib::shared_dir();
         let mut std = self.settings.model_standard;
+        let mut look = self.settings.model_look;
         let mut level = std.level();
         let mut changed = false;
         let mut sources_changed = false;
@@ -1063,6 +1064,15 @@ impl App {
                 }
             });
             ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Look").strong());
+                for l in [ModelLook::Production, ModelLook::Testing] {
+                    if ui.selectable_label(look == l, l.label()).on_hover_text(l.what()).clicked() {
+                        look = l;
+                    }
+                }
+                ui.label(RichText::new(look.what()).color(DIM));
+            });
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(std.what()).color(DIM));
                 if ui.button("Open the library browser").on_hover_text("See every part with its picture, sizes and licence, build its Solidcraft commands and send them to the open model").clicked() {
                     let core = twinlib::core_dir(std::path::Path::new(&job_root));
@@ -1070,6 +1080,17 @@ impl App {
                         Ok(url) => {
                             let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
                             browser_msg = format!("library browser: {url}");
+                        }
+                        Err(e) => browser_msg = e,
+                    }
+                }
+                if ui.button("Open the operations simulator").on_hover_text("A random working day of people, forklifts, vans and lorries; sliders set how much work and volume come in and go out; play it here or in Solidcraft").clicked() {
+                    let core = twinlib::core_dir(std::path::Path::new(&job_root));
+                    match twinlib::start_browser(&core, solid_port) {
+                        Ok(url) => {
+                            let url = url.replacen("/?port=", "/ops?port=", 1);
+                            let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+                            browser_msg = format!("operations simulator: {url}");
                         }
                         Err(e) => browser_msg = e,
                     }
@@ -1116,11 +1137,21 @@ impl App {
         if changed {
             self.settings.model_standard = std;
         }
+        let look_changed = look != self.settings.model_look;
+        if look_changed {
+            self.settings.model_look = look;
+            if twinlib::write_look(&dir, look).is_err() {
+                ui.label(RichText::new(format!("could not save the look in {}", dir.display())).color(WARN));
+            }
+        }
         // written whenever it differs from what is on disk, so a hand-edited or missing shared file is put right too
         let synced_id = ui.make_persistent_id("twin-standard-synced");
         let synced: bool = ui.data(|d| d.get_temp(synced_id)).unwrap_or(false);
         if !synced {
             ui.data_mut(|d| d.insert_temp(synced_id, true));
+        }
+        if !synced && twinlib::read_look(&dir) != Some(self.settings.model_look) && twinlib::write_look(&dir, self.settings.model_look).is_err() {
+            ui.label(RichText::new(format!("could not save the look in {}", dir.display())).color(WARN));
         }
         if (changed || (!synced && twinlib::read_standard(&dir) != Some(self.settings.model_standard))) && twinlib::write_standard(&dir, self.settings.model_standard).is_err() {
             ui.label(RichText::new(format!("could not save the model standard in {}", dir.display())).color(WARN));

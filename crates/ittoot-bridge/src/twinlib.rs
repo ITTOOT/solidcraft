@@ -71,6 +71,46 @@ impl ModelStandard {
     }
 }
 
+/// The LOOK of the model: `Production` shows real materials only; `Testing` also colours parts by what they are doing (running, stopped, fault...).
+/// Lamps and sound rings that are part of the real equipment work in both. Saved in the same shared file as the standard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelLook {
+    #[default]
+    Production,
+    Testing,
+}
+
+impl ModelLook {
+    pub fn name(self) -> &'static str {
+        match self {
+            ModelLook::Production => "production",
+            ModelLook::Testing => "testing",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ModelLook::Production => "Production",
+            ModelLook::Testing => "Testing",
+        }
+    }
+    pub fn what(self) -> &'static str {
+        match self {
+            ModelLook::Production => "What it will look like in production: real materials and finishes; only real lamps and sound rings change.",
+            ModelLook::Testing => "For testing: parts are also coloured by what they are doing (green running or open, grey stopped or closed, blue ready, orange moving, red only for a fault).",
+        }
+    }
+    pub fn is_testing(self) -> bool {
+        self == ModelLook::Testing
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().as_str() {
+            "production" | "prod" => Some(ModelLook::Production),
+            "testing" | "test" => Some(ModelLook::Testing),
+            _ => None,
+        }
+    }
+}
+
 /// One library source: a folder, a git repository (cloned to a cache by `twinlib sync`) or a mirror of a free-component site.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LibrarySource {
@@ -152,17 +192,39 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
 }
 
-/// Save the chosen standard where every tool reads it.
+fn read_shared_json(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(standard_file(dir)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+fn write_shared_json(dir: &Path, m: serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    let text = serde_json::to_string_pretty(&serde_json::Value::Object(m)).map_err(|e| Error::Invalid(e.to_string()))?;
+    write_atomic(&standard_file(dir), &format!("{text}
+"))
+}
+
+/// Save the chosen standard where every tool reads it (the look in the same file is kept).
 pub fn write_standard(dir: &Path, s: ModelStandard) -> Result<()> {
-    let text = serde_json::to_string_pretty(&serde_json::json!({"standard": s.name(), "level": s.level()})).map_err(|e| Error::Invalid(e.to_string()))?;
-    write_atomic(&standard_file(dir), &format!("{text}\n"))
+    let mut m = read_shared_json(dir);
+    m.insert("standard".into(), s.name().into());
+    m.insert("level".into(), s.level().into());
+    write_shared_json(dir, m)
 }
 
 /// The shared standard, or `None` when nothing was saved yet.
 pub fn read_standard(dir: &Path) -> Option<ModelStandard> {
-    let text = std::fs::read_to_string(standard_file(dir)).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    ModelStandard::parse(v["standard"].as_str()?)
+    ModelStandard::parse(read_shared_json(dir).get("standard")?.as_str()?)
+}
+
+/// Save the chosen look beside the standard.
+pub fn write_look(dir: &Path, l: ModelLook) -> Result<()> {
+    let mut m = read_shared_json(dir);
+    m.insert("appearance".into(), l.name().into());
+    write_shared_json(dir, m)
+}
+
+/// The shared look, or `None` when nothing was saved yet.
+pub fn read_look(dir: &Path) -> Option<ModelLook> {
+    ModelLook::parse(read_shared_json(dir).get("appearance")?.as_str()?)
 }
 
 /// Save the library sources (only the usable ones) for the JS library to merge over its defaults.
@@ -255,6 +317,19 @@ mod tests {
         assert_eq!(browser_url(8765, 38401), "http://127.0.0.1:8765/?port=38401");
         let missing = start_browser(Path::new("Z:/no/such/core"), 1).unwrap_err();
         assert!(missing.contains("not at"));
+    }
+
+    #[test]
+    fn the_look_is_saved_beside_the_standard_and_neither_loses_the_other() {
+        let d = tmp("look");
+        assert_eq!(read_look(&d), None);
+        write_standard(&d, ModelStandard::Detailed).unwrap();
+        write_look(&d, ModelLook::Testing).unwrap();
+        write_standard(&d, ModelStandard::Basic).unwrap();
+        assert_eq!((read_standard(&d), read_look(&d)), (Some(ModelStandard::Basic), Some(ModelLook::Testing)));
+        assert!(ModelLook::Testing.is_testing() && !ModelLook::default().is_testing());
+        assert_eq!(ModelLook::parse("Test"), Some(ModelLook::Testing));
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

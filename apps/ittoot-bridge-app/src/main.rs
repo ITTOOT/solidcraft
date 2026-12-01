@@ -650,10 +650,12 @@ impl App {
             multi::track_speeds(&mut self.track, &mut self.moved_at, &mut self.speeds, &position);
         }
         self.shades = shades(&plan, &Motion { position: &position, speed: &self.speeds, live: &self.live, keys: &self.all_keys });
-        let key: String = self.shades.iter().map(|s| format!("{:?}", s.rgb)).collect();
+        // the production look keeps real materials; the testing look also shows what each part is doing
+        let testing = self.settings.model_look.is_testing();
+        let key: String = if testing { self.shades.iter().map(|s| format!("{:?}", s.rgb)).collect() } else { "production".to_string() };
         if key != self.colour_sent {
             self.colour_sent = key;
-            let cmds = colour_commands(&plan, &self.shades);
+            let cmds = colour_commands(&plan, if testing { &self.shades } else { &[] });
             for (id, r) in &self.runs {
                 if self.slots.contains_key(id) {
                     continue;
