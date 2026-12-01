@@ -174,6 +174,45 @@ pub fn write_sources(dir: &Path, sources: &[LibrarySource]) -> Result<usize> {
     Ok(n)
 }
 
+/// The library core folder: `ITTOOT_TWIN_CORE`, else `Design\TwinLibrary\ittoot-twin-core` beside the job root's `Projects` folder.
+pub fn core_dir(job_root: &Path) -> PathBuf {
+    if let Some(d) = std::env::var_os("ITTOOT_TWIN_CORE") {
+        return PathBuf::from(d);
+    }
+    let projects = if job_root.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Projects")) { job_root.to_path_buf() } else { job_root.parent().map(Path::to_path_buf).unwrap_or_else(|| job_root.to_path_buf()) };
+    projects.join("Design").join("TwinLibrary").join("ittoot-twin-core")
+}
+
+/// The library browser's address; `solid_port` pre-fills the Send to Solidcraft box.
+pub fn browser_url(port: u16, solid_port: u16) -> String {
+    format!("http://127.0.0.1:{port}/?port={solid_port}")
+}
+
+pub const BROWSER_PORT: u16 = 8765;
+
+/// Is something already listening there (the browser may be running)?
+pub fn port_open(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), std::time::Duration::from_millis(300)).is_ok()
+}
+
+/// Start the library browser (node) unless it is already running; returns its address or why it could not start.
+pub fn start_browser(core: &Path, solid_port: u16) -> std::result::Result<String, String> {
+    let script = core.join("bin").join("twinlib.mjs");
+    if !script.exists() {
+        return Err(format!("the twin library is not at {}: clone ittoot-twin-core there or set ITTOOT_TWIN_CORE", core.display()));
+    }
+    if !port_open(BROWSER_PORT) {
+        std::process::Command::new("node").arg(&script).arg("browse").arg("--port").arg(BROWSER_PORT.to_string()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("cannot start node: {e} (install Node 24)"))?;
+        for _ in 0..30 {
+            if port_open(BROWSER_PORT) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    if port_open(BROWSER_PORT) { Ok(browser_url(BROWSER_PORT, solid_port)) } else { Err("the library browser did not start".into()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +246,15 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(standard_file(&d)).unwrap()).unwrap();
         assert_eq!((v["standard"].as_str(), v["level"].as_u64()), (Some("detailed"), Some(2)), "same keys standard.mjs reads");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_core_folder_sits_beside_the_job_root_and_the_browser_address_carries_the_solidcraft_port() {
+        let c = core_dir(Path::new(r"C:\W\Projects\Jobs"));
+        assert!(c.ends_with(Path::new("Design").join("TwinLibrary").join("ittoot-twin-core")) && c.starts_with(r"C:\W\Projects"));
+        assert_eq!(browser_url(8765, 38401), "http://127.0.0.1:8765/?port=38401");
+        let missing = start_browser(Path::new("Z:/no/such/core"), 1).unwrap_err();
+        assert!(missing.contains("not at"));
     }
 
     #[test]

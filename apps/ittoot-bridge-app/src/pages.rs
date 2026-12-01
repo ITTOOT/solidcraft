@@ -1042,6 +1042,10 @@ impl App {
         let mut changed = false;
         let mut sources_changed = false;
         let mut remove: Option<usize> = None;
+        let job_root = self.settings.job.root_path().display().to_string();
+        let solid_port = self.settings.models.get(self.active_model_index()).map(|m| m.port).unwrap_or(38401);
+        let msg_id = ui.make_persistent_id("twin-browser-msg");
+        let mut browser_msg: String = ui.data(|d| d.get_temp(msg_id)).unwrap_or_default();
         panel(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Model standard").strong());
@@ -1058,7 +1062,22 @@ impl App {
                     changed = true;
                 }
             });
-            ui.label(RichText::new(std.what()).color(DIM));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(std.what()).color(DIM));
+                if ui.button("Open the library browser").on_hover_text("See every part with its picture, sizes and licence, build its Solidcraft commands and send them to the open model").clicked() {
+                    let core = twinlib::core_dir(std::path::Path::new(&job_root));
+                    match twinlib::start_browser(&core, solid_port) {
+                        Ok(url) => {
+                            let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+                            browser_msg = format!("library browser: {url}");
+                        }
+                        Err(e) => browser_msg = e,
+                    }
+                }
+                if !browser_msg.is_empty() {
+                    ui.label(RichText::new(browser_msg.clone()).color(DIM));
+                }
+            });
             egui::CollapsingHeader::new(RichText::new("Library sources (parts the tools select from)").color(DIM)).id_salt("twin-sources").default_open(false).show(ui, |ui| {
                 ui.label(RichText::new("The core repo lists the ITTOOT category repos. Add your own: a local folder, a git repository, or a free-component site (its licence is recorded first). Parts under GPL / LGPL / AGPL are never used.").color(DIM));
                 for (i, s) in self.settings.library_sources.iter_mut().enumerate() {
@@ -1089,6 +1108,7 @@ impl App {
                 }
             });
         });
+        ui.data_mut(|d| d.insert_temp(msg_id, browser_msg));
         if let Some(i) = remove {
             self.settings.library_sources.remove(i);
             sources_changed = true;
