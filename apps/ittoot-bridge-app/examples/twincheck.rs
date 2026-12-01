@@ -15,7 +15,9 @@ fn main() -> Result<(), String> {
     let mut bad = 0;
     for file in &args[3..] {
         let cmds: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?).map_err(|e| format!("{file}: {e}"))?;
-        let _ = conn.ask("engine.execute", json!({"command": "file.new", "params": {}}));
+        if std::env::var("TWINCHECK_KEEP").is_err() {
+            let _ = conn.ask("engine.execute", json!({"command": "file.new", "params": {}}));
+        }
         let mut failed = None;
         for (i, c) in cmds.iter().enumerate() {
             if let Err(e) = conn.ask("engine.execute", json!({"command": c["command"], "params": c["params"]})) {
