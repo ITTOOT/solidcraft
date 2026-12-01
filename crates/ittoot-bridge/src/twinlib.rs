@@ -36,7 +36,7 @@ impl ModelStandard {
             ModelStandard::Basic => "Basic",
             ModelStandard::Standard => "Standard",
             ModelStandard::Detailed => "Detailed",
-            ModelStandard::CadImport => "CAD import",
+            ModelStandard::CadImport => "Enhanced (mesh)",
         }
     }
 
@@ -45,7 +45,7 @@ impl ModelStandard {
             ModelStandard::Basic => "Honest envelope: the right size and ports, one or two bodies per part. Fastest.",
             ModelStandard::Standard => "Recognisable: the main shapes (motor body, terminal box, shaft, feet; tank rim and legs).",
             ModelStandard::Detailed => "Real-looking: fins, flanges, bolts, louvres, nameplates. Many bodies.",
-            ModelStandard::CadImport => "The maker's or an open STEP / glTF model as it is, with its licence kept. Falls back to detailed where a part has none.",
+            ModelStandard::CadImport => "A real mesh like FabKit's: the maker's or an open model where one exists, otherwise our own mesh made from the detailed recipe (smooth, truly rounded, any size). The other three are solid models.",
         }
     }
 
