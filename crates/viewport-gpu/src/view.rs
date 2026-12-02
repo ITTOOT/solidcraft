@@ -78,6 +78,8 @@ pub struct Palette {
     /// PBR materials by palette index ([`Material`]); entries past its end, or with no
     /// material, are not PBR. Only the product preview has any.
     materials: Vec<Material>,
+    /// Base-colour images of textured mesh bodies, by layer - 1 ([`crate::mesh_textures`]).
+    textures: Vec<Arc<solidcraft_viewport::SceneTexture>>,
 }
 
 /// An opaque PBR surface for the entry of the same index: its linear base colour, metallic
@@ -113,7 +115,14 @@ impl Material {
 impl Palette {
     /// A palette whose entries are all stable (the model scene's body/face slots).
     pub fn with_stable(entries: Vec<[u8; 4]>) -> Palette {
-        Palette { stable_len: entries.len(), entries, lookup: std::collections::HashMap::new(), hatches: Vec::new(), materials: Vec::new() }
+        Palette {
+            stable_len: entries.len(),
+            entries,
+            lookup: std::collections::HashMap::new(),
+            hatches: Vec::new(),
+            materials: Vec::new(),
+            textures: Vec::new(),
+        }
     }
 
     /// This palette with PBR `materials` by index.
@@ -125,6 +134,24 @@ impl Palette {
     /// The PBR materials by palette index.
     pub fn materials(&self) -> &[Material] {
         &self.materials
+    }
+
+    /// The base-colour images textured triangles sample, by layer - 1.
+    pub fn textures(&self) -> &[Arc<solidcraft_viewport::SceneTexture>] {
+        &self.textures
+    }
+
+    /// The layer (1-based) of image `t`, added when it is new; `None` past
+    /// [`crate::mesh_textures::MAX_LAYERS`] (the body then draws untextured).
+    pub fn texture_layer(&mut self, t: &Arc<solidcraft_viewport::SceneTexture>) -> Option<u32> {
+        if let Some(at) = self.textures.iter().position(|o| Arc::ptr_eq(o, t) || o.key == t.key) {
+            return u32::try_from(at + 1).ok();
+        }
+        if self.textures.len() >= crate::mesh_textures::MAX_LAYERS {
+            return None;
+        }
+        self.textures.push(t.clone());
+        u32::try_from(self.textures.len()).ok()
     }
 
     /// Where the stable entries end and the per-build interned ones begin.
@@ -921,6 +948,15 @@ impl BlockBuilder {
         self.triangle_words(p, n, values.map(f32::to_bits), c, class);
     }
 
+    /// [`BlockBuilder::triangle`] of a textured body: image `layer` (1-based, its scene palette's
+    /// [`Palette::texture_layer`]) sampled at each corner's `uv` ([`crate::mesh_textures`]).
+    pub fn triangle_textured(&mut self, p: [[f32; 3]; 3], n: [[f32; 3]; 3], uv: [[f32; 2]; 3], c: PaletteIndex, layer: u32, class: TriClass) {
+        let word = (c.0 & ((1 << crate::mesh_textures::LAYER_SHIFT) - 1))
+            | (layer.min(crate::mesh_textures::MAX_LAYERS as u32) << crate::mesh_textures::LAYER_SHIFT);
+        let uv = crate::mesh_textures::near_origin(uv);
+        self.triangle_words(p, n, uv.map(crate::mesh_textures::pack_uv), PaletteIndex(word), class);
+    }
+
     fn triangle_words(&mut self, p: [[f32; 3]; 3], n: [[f32; 3]; 3], values: [u32; 3], c: PaletteIndex, class: TriClass) {
         let at = u32::try_from(self.vertices.len() / TRI_SIZE).unwrap_or(u32::MAX);
         let mut record = [0u8; 3 * TRI_SIZE];
@@ -1022,6 +1058,17 @@ impl GpuScene {
         }
         self.tris.extend_from_slice(&c.0.to_le_bytes());
         self.tris.extend_from_slice(&NO_VALUE.to_le_bytes());
+    }
+    /// The layer (1-based) of a textured body's image in this scene's palette.
+    pub fn texture_layer(&mut self, t: &Arc<solidcraft_viewport::SceneTexture>) -> Option<u32> {
+        Arc::make_mut(&mut self.palette).texture_layer(t)
+    }
+    /// A vertex of a textured triangle into `out` (`tris`, `open_tris` or `glass`): image `layer`
+    /// (1-based, [`GpuScene::texture_layer`]) sampled at `uv` ([`crate::mesh_textures`]).
+    pub fn textured_vertex(out: &mut Vec<u8>, p: [f32; 3], n: [f32; 3], c: PaletteIndex, layer: u32, uv: [f32; 2]) {
+        let word = (c.0 & ((1 << crate::mesh_textures::LAYER_SHIFT) - 1))
+            | (layer.min(crate::mesh_textures::MAX_LAYERS as u32) << crate::mesh_textures::LAYER_SHIFT);
+        push_tri(out, p, n, PaletteIndex(word), crate::mesh_textures::pack_uv(uv));
     }
     /// [`GpuScene::tri`] with a value ([`TRI_VALUE_AT`]), for a mesh coloured by its values.
     pub fn tri_value(&mut self, p: [f32; 3], n: [f32; 3], c: PaletteIndex, value: f32) {
@@ -1803,6 +1850,8 @@ struct PaletteGpu {
     /// The PBR materials ([`Material`]): two texel rows for each palette row that has any.
     materials: wgpu::Texture,
     material_rows: u32,
+    /// The textured bodies' images ([`crate::mesh_textures`]), held for the bind group.
+    _layers: Option<(wgpu::Texture, wgpu::TextureView)>,
     bind: wgpu::BindGroup,
     rows: u32,
 }
@@ -1908,6 +1957,8 @@ impl PaletteGpu {
         write_materials(queue, &materials, palette.materials(), 0, material_rows, written);
         let material_view = materials.create_view(&Default::default());
         let [e3, e4, e5, e6] = bgl.environment.entries();
+        let layers = crate::mesh_textures::upload(device, queue, palette.textures(), written);
+        let [e7, e8] = bgl.mesh.entries(layers.as_ref().map(|(_, v)| v));
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sc_palette"),
             layout: &bgl.layout,
@@ -1919,9 +1970,11 @@ impl PaletteGpu {
                 e4,
                 e5,
                 e6,
+                e7,
+                e8,
             ],
         });
-        PaletteGpu { palette, _texture: texture, materials, material_rows, bind, rows }
+        PaletteGpu { palette, _texture: texture, materials, material_rows, _layers: layers, bind, rows }
     }
 
     /// Bring the texture up to `palette`, writing only the rows whose entries changed (or the
@@ -1931,7 +1984,9 @@ impl PaletteGpu {
             return;
         }
         let rows = palette_rows(&palette);
-        if rows != self.rows || material_rows(palette.materials()) != self.material_rows {
+        let same_images =
+            |a: &Palette, b: &Palette| a.textures().len() == b.textures().len() && a.textures().iter().zip(b.textures()).all(|(x, y)| x.key == y.key);
+        if rows != self.rows || material_rows(palette.materials()) != self.material_rows || !same_images(&self.palette, &palette) {
             *self = PaletteGpu::new(device, queue, uniform, bgl, palette, written);
             return;
         }
@@ -2872,6 +2927,8 @@ pub const SHADER: &str = include_str!("../shaders/viewport.wgsl");
 pub(crate) struct Group0 {
     pub layout: wgpu::BindGroupLayout,
     pub environment: Environment,
+    /// The textured bodies' sampler and stand-in image (bindings 7 and 8).
+    pub mesh: crate::mesh_textures::MeshTextures,
 }
 
 fn tri_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -3038,6 +3095,7 @@ impl Renderer {
         let module =
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sc_viewport"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let studio_layout = Environment::layout_entries();
+        let mesh_layout = crate::mesh_textures::MeshTextures::layout_entries();
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sc_viewport"),
             entries: &[
@@ -3074,9 +3132,13 @@ impl Renderer {
                 studio_layout[1],
                 studio_layout[2],
                 studio_layout[3],
+                // Textured mesh bodies' images (`mesh_textures`).
+                mesh_layout[0],
+                mesh_layout[1],
             ],
         });
         let environment = Environment::new(device);
+        let mesh = crate::mesh_textures::MeshTextures::new(device);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sc_viewport"),
             bind_group_layouts: &[Some(&bgl)],
@@ -3093,6 +3155,7 @@ impl Renderer {
         let dummy_materials = material_texture(device, 1);
         let dummy_material_view = dummy_materials.create_view(&Default::default());
         let [e3, e4, e5, e6] = environment.entries();
+        let [e7, e8] = mesh.entries(None);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sc_viewport"),
             layout: &bgl,
@@ -3104,6 +3167,8 @@ impl Renderer {
                 e4,
                 e5,
                 e6,
+                e7,
+                e8,
             ],
         });
         let moving_uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3115,6 +3180,7 @@ impl Renderer {
         // The layer's stand-in for draws that read no colours, like `bind` (a scene with a palette
         // binds its own, with `moving_uniform`).
         let [e3, e4, e5, e6] = environment.entries();
+        let [e7, e8] = mesh.entries(None);
         let moving_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sc_viewport_moving"),
             layout: &bgl,
@@ -3126,6 +3192,8 @@ impl Renderer {
                 e4,
                 e5,
                 e6,
+                e7,
+                e8,
             ],
         });
         let reversed = t.reversed_depth();
@@ -3702,7 +3770,7 @@ impl Renderer {
                 guide_trans: guide_trans.join(),
                 guide_line,
                 uniform,
-                uniform_bgl: Group0 { layout: bgl.clone(), environment: environment.clone() },
+                uniform_bgl: Group0 { layout: bgl.clone(), environment: environment.clone(), mesh: mesh.clone() },
                 bind,
                 linear_out: t.format.is_srgb(),
                 model: Batches::default(),

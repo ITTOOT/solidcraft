@@ -518,6 +518,13 @@ pub fn scene_geometry(scene: &Scene) -> GpuScene {
     for (mi, m) in scene.meshes.iter().enumerate() {
         let faces: HashMap<u32, Rgb> = m.face_colors.iter().copied().collect();
         let mesh = &m.mesh;
+        // A textured body's coordinates (one pair per vertex) and its image's layer; a body with
+        // values to colour by draws them instead.
+        let texturing = if m.textured() && m.values.is_none() {
+            m.uvs.as_deref().zip(m.texture.as_ref()).and_then(|(uvs, t)| Some((uvs, sc.texture_layer(t)?)))
+        } else {
+            None
+        };
         for (ti, t) in mesh.triangles.iter().enumerate() {
             let rgba = c4(m, mesh.tri_face.get(ti).and_then(|f| faces.get(f)).copied().unwrap_or(m.color));
             let col = match own.get(mi).and_then(|o| o.get(&rgba)) {
@@ -526,6 +533,22 @@ pub fn scene_geometry(scene: &Scene) -> GpuScene {
             };
             let [Some(a), Some(b), Some(c)] = t.map(|k| mesh.positions.get(k as usize).copied()) else { continue };
             let flat = (b - a).cross(c - a).normalized().unwrap_or(Vec3::Z);
+            // A textured body: each corner's texture coordinates.
+            if let Some((uvs, layer)) = texturing {
+                let uv = crate::mesh_textures::near_origin(t.map(|k| uvs.get(k as usize).copied().unwrap_or([0.0, 0.0])));
+                let out = if m.glass() {
+                    &mut sc.glass
+                } else if m.closed {
+                    &mut sc.tris
+                } else {
+                    &mut sc.open_tris
+                };
+                for ((k, p), uv) in t.iter().zip([a, b, c]).zip(uv) {
+                    let n = mesh.normals.get(*k as usize).copied().filter(|n| n.is_finite() && n.len() > 0.5).unwrap_or(flat);
+                    GpuScene::textured_vertex(out, p.to_f32(), n.to_f32(), col, layer, uv);
+                }
+                continue;
+            }
             for (k, p) in t.iter().zip([a, b, c]) {
                 let n = mesh.normals.get(*k as usize).copied().filter(|n| n.is_finite() && n.len() > 0.5).unwrap_or(flat);
                 // A mesh with values gives each vertex its own ([`SceneMesh::values`]).
@@ -710,6 +733,72 @@ mod tests {
         assert_eq!(color(&almost, &almost.tris).map(|c| c[3]), Some(255));
         let trace = geometry(0.0);
         assert_eq!(color(&trace, &trace.glass).map(|c| c[3]), Some(13), "0.05 of 255");
+    }
+
+    /// A square sheet facing the camera, a vertex per triangle corner, with its 2 × 2 image (red,
+    /// green / blue, white) spread over it: the image's top row along the sheet's top edge.
+    fn textured_sheet() -> SceneMesh {
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let mesh = Mesh {
+            positions: corners.iter().map(|&(x, z)| Vec3::new(x, 0.0, z)).collect(),
+            normals: vec![Vec3::new(0.0, -1.0, 0.0); 6],
+            triangles: vec![[0, 1, 2], [3, 4, 5]],
+            tri_face: vec![0, 0],
+            ..Default::default()
+        };
+        let uvs: Vec<[f32; 2]> = corners.iter().map(|&(x, z)| [((x + 1.0) / 2.0) as f32, ((1.0 - z) / 2.0) as f32]).collect();
+        let image = solidcraft_viewport::SceneTexture {
+            width: 2,
+            height: 2,
+            rgba: vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255].into(),
+            key: 7,
+        };
+        SceneMesh { uvs: Some(Arc::new(uvs)), texture: Some(Arc::new(image)), ..SceneMesh::solid(Arc::new(mesh), Rgb(255, 255, 255)) }
+    }
+
+    /// A textured body's vertices carry its image's layer above the palette index and their
+    /// texture coordinates as two halves; the image is in the scene's palette once.
+    #[test]
+    fn a_textured_body_carries_its_layer_and_texture_coordinates() {
+        use crate::view::TRI_VALUE_AT;
+        let scene = Scene { meshes: vec![textured_sheet(), textured_sheet()], ..Default::default() };
+        let sc = scene_geometry(&scene);
+        assert_eq!(sc.palette.textures().len(), 1, "the same image is one layer");
+        assert_eq!(sc.tris.len(), 12 * TRI_SIZE);
+        let word =
+            |v: usize, at: usize| sc.tris.get(v * TRI_SIZE + at..v * TRI_SIZE + at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+        let colour = word(0, TRI_COLOR_AT).unwrap_or_default();
+        assert_eq!(colour >> crate::mesh_textures::LAYER_SHIFT, 1, "layer 1");
+        let index = colour & ((1 << crate::mesh_textures::LAYER_SHIFT) - 1);
+        assert_eq!(sc.palette.get(crate::view::PaletteIndex(index)), Some([255, 255, 255, 255]));
+        assert_eq!(word(1, TRI_VALUE_AT), Some(crate::mesh_textures::pack_uv([1.0, 1.0])), "the bottom right corner");
+        // A body with values to colour by draws them instead.
+        let valued = SceneMesh { values: Some(Arc::new(vec![0.5; 6])), ..textured_sheet() };
+        let sc = scene_geometry(&Scene { meshes: vec![valued], ..Default::default() });
+        assert!(sc.palette.textures().is_empty());
+        assert_eq!(word_of(&sc.tris, 0), Some(0.5f32.to_bits()));
+    }
+
+    fn word_of(bytes: &[u8], v: usize) -> Option<u32> {
+        let at = v * TRI_SIZE + crate::view::TRI_VALUE_AT;
+        bytes.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
+    }
+
+    /// The picture of a textured sheet shows its image: red, green and blue quadrants (the white
+    /// one is the sheet's own colour), each a clear patch (on this machine's GPU, skipped without
+    /// one).
+    #[test]
+    fn a_textured_body_shows_its_image_on_the_gpu() {
+        let Ok(capturer) = Capturer::headless_single_sample(crate::test_env::policy()) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let scene = Scene { meshes: vec![textured_sheet()], ..Default::default() };
+        let cam = Camera { distance: 6.0, ..Camera::default() };
+        let rgba = capturer.rgba(&scene, &cam, 64, 64).unwrap();
+        let count = |k: usize| rgba.chunks(4).filter(|p| (0..3).all(|j| j == k || p[k] > p[j].saturating_add(80))).count();
+        let [red, green, blue] = [count(0), count(1), count(2)];
+        assert!(red > 20 && green > 20 && blue > 20, "red {red}, green {green}, blue {blue} pixels");
     }
 
     /// A multisampled picture is resolved into a new texture nothing else writes. On some AMD
