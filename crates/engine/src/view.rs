@@ -1063,6 +1063,8 @@ fn build_scene(
         // body is drawn solid, so the selection colour reads.
         let opacity = if selected { 1.0 } else { s.doc.model_body_opacity(body) as f32 };
         let cut_solid = !section.is_empty() && body.is_closed() && opacity >= solidcraft_viewport::SEE_THROUGH;
+        // A textured mesh body (an imported glTF texture) is drawn with its image; selected, it reads in the selection colour.
+        let (uvs, texture) = if selected { (None, None) } else { solidcraft_doc::mesh_texture::scene_texturing(&body.body) };
         sc.meshes.push(SceneMesh {
             mesh: Arc::clone(&mesh),
             color,
@@ -1071,6 +1073,8 @@ fn build_scene(
             closed: body.is_closed(),
             hatch: Default::default(),
             values: None,
+            uvs,
+            texture,
         });
         let at = sc.meshes.len() - 1;
         if cosmetic_threads

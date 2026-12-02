@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use super::CommandSpec;
 use crate::params::bad;
 use crate::schema::physics::{
-    PhysicsDrive, PhysicsLoadParams, PhysicsLoaded, PhysicsReset, PhysicsResetParams, PhysicsSettings, PhysicsSettingsParams, PhysicsStep, PhysicsStepParams,
-    PhysicsSyncParams, PhysicsSynced, PhysicsWrite,
+    PhysicsDrive, PhysicsLoadParams, PhysicsLoaded, PhysicsReset, PhysicsResetParams, PhysicsSettings, PhysicsSettingsParams, PhysicsStep,
+    PhysicsStepParams, PhysicsSyncParams, PhysicsSynced, PhysicsWrite,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
@@ -152,7 +152,11 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn step(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "physics.step";
-    let dt = p.get("dt").and_then(Value::as_f64).filter(|d| d.is_finite() && (0.0..=MAX_DT).contains(d)).ok_or_else(|| bad(cmd, format!("`dt` must be a number of seconds from 0 to {MAX_DT}")))?;
+    let dt = p
+        .get("dt")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && (0.0..=MAX_DT).contains(d))
+        .ok_or_else(|| bad(cmd, format!("`dt` must be a number of seconds from 0 to {MAX_DT}")))?;
     let numbers = |key: &str| -> Result<std::collections::BTreeMap<String, f64>> {
         let mut out = std::collections::BTreeMap::new();
         if let Some(o) = p.get(key).filter(|v| !v.is_null()) {
@@ -231,7 +235,9 @@ fn sync(s: &mut Session, _: &Value) -> Result<Value> {
     let Some(run) = slot.as_mut() else { return Err(bad(cmd, "no physics run: physics.load starts one")) };
     let (mut updated, mut changed, mut missing) = (0usize, 0usize, Vec::new());
     if let Some(parts) = run.design["geometry"]["parts"].as_array_mut() {
-        for part in parts.iter_mut().filter(|p| p["grounded"] != false || p["name"].as_str().is_some_and(|n| n.starts_with("Tank ") && !n.contains(" mount"))) {
+        for part in
+            parts.iter_mut().filter(|p| p["grounded"] != false || p["name"].as_str().is_some_and(|n| n.starts_with("Tank ") && !n.contains(" mount")))
+        {
             let Some(bodies) = part["bodies"].as_array_mut() else { continue };
             for b in bodies.iter_mut().filter(|b| b["kind"] != "cyl") {
                 let Some(name) = b["name"].as_str().map(str::to_string) else { continue };

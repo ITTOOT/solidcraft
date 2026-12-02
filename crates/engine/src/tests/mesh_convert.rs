@@ -17,6 +17,8 @@ pub(crate) fn imported_box() -> Session {
                 triangles: mesh.triangles.iter().flatten().copied().collect(),
                 color: Some([0.2, 0.5, 0.8]),
                 corner_normals: Default::default(),
+                corner_uvs: Default::default(),
+                texture: None,
             }],
         },
         Some("Imported mesh"),
@@ -48,6 +50,8 @@ fn edits_share_an_imported_meshs_triangles_with_undo() {
         triangles: vec![0, 0, 0].into(),
         color: None,
         corner_normals: Default::default(),
+        corner_uvs: Default::default(),
+        texture: None,
     })
     .unwrap();
     assert_eq!(saved, json!({"name":"M","positions":[1.5,2.0,3.0],"triangles":[0,0,0]}));
@@ -568,6 +572,8 @@ fn open_in_easyprint_reports_a_host_that_cannot_start_and_a_model_over_the_limit
                 triangles: [0u32, 1, 2].repeat(2_100_000).into(),
                 color: None,
                 corner_normals: Default::default(),
+                corner_uvs: Default::default(),
+                texture: None,
             }],
         },
         Some("Imported mesh"),

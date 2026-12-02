@@ -2619,6 +2619,14 @@ pub struct MeshData {
     pub corner_normals: std::sync::Arc<[f64]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[f32; 3]>,
+    /// Texture coordinates u, v for each triangle corner (as `corner_normals`), where `texture`
+    /// is sampled. Empty means no texture coordinates.
+    #[serde(default, skip_serializing_if = "<[f32]>::is_empty")]
+    pub corner_uvs: std::sync::Arc<[f32]>,
+    /// The base-colour image of a textured mesh (an imported glTF texture), multiplied with the
+    /// body's colour where it is drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<crate::mesh_texture::MeshTexture>,
 }
 
 /// The same mesh: shared arrays are the same without reading them, so the dirty check and
@@ -2633,6 +2641,8 @@ impl PartialEq for MeshData {
             && (Arc::ptr_eq(&self.triangles, &other.triangles) || self.triangles == other.triangles)
             && (Arc::ptr_eq(&self.positions, &other.positions) || self.positions == other.positions)
             && (Arc::ptr_eq(&self.corner_normals, &other.corner_normals) || self.corner_normals == other.corner_normals)
+            && (Arc::ptr_eq(&self.corner_uvs, &other.corner_uvs) || self.corner_uvs == other.corner_uvs)
+            && self.texture == other.texture
     }
 }
 

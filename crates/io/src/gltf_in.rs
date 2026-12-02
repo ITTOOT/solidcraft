@@ -15,7 +15,10 @@
 //!
 //! Materials: one body per mesh and material; the material's base colour (linear in glTF,
 //! sRGB here), alpha (blended materials only) and metallic/roughness factors give the body's
-//! look. Textures are not read.
+//! look. A base-colour texture (`baseColorTexture` on `TEXCOORD_0`: embedded in the GLB, a
+//! `data:` URI or a file beside the glTF) is kept on the body with its texture coordinates, one
+//! pair per triangle corner, and multiplied by the body's colour where it is drawn. Other maps
+//! (normal, metallic-roughness, occlusion, emissive) are not read yet.
 
 use solidcraft_geom::prelude::*;
 use std::collections::HashMap;
@@ -148,6 +151,8 @@ pub fn read_gltf(bytes: &[u8], file: &str, load: Loader<'_>) -> Result<GltfImpor
         skipped: Vec::new(),
         cut_off: false,
         stem: stem.clone(),
+        textures: HashMap::new(),
+        texture_notes: Vec::new(),
     };
     let roots = scene_roots(&doc);
     if roots.is_empty() {
@@ -177,8 +182,12 @@ pub fn read_gltf(bytes: &[u8], file: &str, load: Loader<'_>) -> Result<GltfImpor
     if reader.cut_off {
         warnings.push(format!("the node tree is too large or too deep: only the first {MAX_PLACEMENTS} placements were read"));
     }
-    if doc.textures().len() > 0 {
-        warnings.push("textures are not imported: bodies take their materials' base colours".into());
+    if let Some(first) = reader.texture_notes.first() {
+        let n = reader.texture_notes.len();
+        warnings.push(if n == 1 { format!("texture left out: {first}") } else { format!("{n} textures left out (first: {first})") });
+    }
+    if doc.textures().len() > reader.textures.len() {
+        warnings.push("only base-colour textures are imported: normal, roughness, occlusion and emissive maps are left out".into());
     }
     if doc.skins().len() > 0 || doc.animations().len() > 0 {
         warnings.push("skins and animations are not imported: meshes are placed in their rest pose".into());
@@ -503,7 +512,16 @@ struct Reader<'d, 'a, 'l> {
     skipped: Vec<String>,
     cut_off: bool,
     stem: String,
+    /// Base-colour images read so far, by glTF image index (`None`: refused, see `texture_notes`).
+    textures: HashMap<usize, Option<solidcraft_doc::mesh_texture::MeshTexture>>,
+    texture_notes: Vec<String>,
 }
+
+/// A primitive read: vertices, triangles, texture coordinates per vertex when it has them.
+type Prim = (Vec<Vec3>, Vec<[u32; 3]>, Option<Vec<[f32; 2]>>);
+/// A body being gathered: its material, vertices, triangles, texture coordinates per vertex and
+/// whether every primitive in it had texture coordinates.
+type Group = (Option<usize>, Vec<Vec3>, Vec<[u32; 3]>, Vec<[f32; 2]>, bool);
 
 impl<'d> Reader<'d, '_, '_> {
     fn node(&self, index: usize) -> Option<gltf::Node<'d>> {
@@ -654,7 +672,7 @@ impl<'d> Reader<'d, '_, '_> {
         }
         let flip = det3(bake) < 0.0;
         // Primitives by material, in the order they first appear.
-        let mut groups: Vec<(Option<usize>, Vec<Vec3>, Vec<[u32; 3]>)> = Vec::new();
+        let mut groups: Vec<Group> = Vec::new();
         for (k, prim) in mesh.primitives().enumerate() {
             let tris = match self.primitive(&prim) {
                 Ok(Some(t)) => t,
@@ -668,7 +686,7 @@ impl<'d> Reader<'d, '_, '_> {
             let at = match groups.iter().position(|g| g.0 == material) {
                 Some(at) => at,
                 None => {
-                    groups.push((material, Vec::new(), Vec::new()));
+                    groups.push((material, Vec::new(), Vec::new(), Vec::new(), true));
                     groups.len() - 1
                 }
             };
@@ -679,9 +697,16 @@ impl<'d> Reader<'d, '_, '_> {
                 let t = t.map(|i| i + offset);
                 if flip { [t[0], t[2], t[1]] } else { t }
             }));
+            match tris.2 {
+                Some(uv) => group.3.extend(uv),
+                None => {
+                    group.3.extend(std::iter::repeat_n([0.0, 0.0], tris.0.len()));
+                    group.4 = false;
+                }
+            }
         }
         let several = groups.len() > 1;
-        for (k, (material, positions, triangles)) in groups.into_iter().enumerate() {
+        for (k, (material, positions, triangles, uvs, all_uv)) in groups.into_iter().enumerate() {
             if triangles.is_empty() {
                 continue;
             }
@@ -696,12 +721,25 @@ impl<'d> Reader<'d, '_, '_> {
                 self.skipped.push(format!("mesh `{name}`: {e}"));
                 continue;
             }
+            // A base-colour texture needs texture coordinates on every primitive of the body.
+            let texture = material.and_then(|m| self.material_texture(m));
+            if texture.is_some() && !all_uv {
+                self.texture_notes.push(format!("body `{name}` has no texture coordinates for its image"));
+            }
+            let texture = texture.filter(|_| all_uv);
+            let corner_uvs: std::sync::Arc<[f32]> = if texture.is_some() {
+                triangles.iter().flatten().flat_map(|&i| uvs.get(i as usize).copied().unwrap_or([0.0, 0.0])).collect()
+            } else {
+                Default::default()
+            };
             self.meshes.push(MeshData {
                 name,
                 positions: positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
                 triangles: triangles.iter().flatten().copied().collect(),
                 color: look.as_ref().map(Look::rgb),
                 corner_normals: Default::default(),
+                corner_uvs,
+                texture,
             });
             self.looks.push(look);
             self.plan.bodies.push(slot);
@@ -709,9 +747,9 @@ impl<'d> Reader<'d, '_, '_> {
         Ok(())
     }
 
-    /// A primitive's vertices (file units) and triangles; `None` for points and lines.
-    #[allow(clippy::type_complexity)]
-    fn primitive(&mut self, prim: &gltf::Primitive<'_>) -> std::result::Result<Option<(Vec<Vec3>, Vec<[u32; 3]>)>, String> {
+    /// A primitive's vertices (file units), triangles and, when it has them, its first texture
+    /// coordinates (one pair per vertex); `None` for points and lines.
+    fn primitive(&mut self, prim: &gltf::Primitive<'_>) -> std::result::Result<Option<Prim>, String> {
         let mode = prim.mode();
         if !matches!(mode, Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan) {
             return Ok(None);
@@ -720,6 +758,8 @@ impl<'d> Reader<'d, '_, '_> {
         let raw = self.accessor(&acc, Dimensions::Vec3)?;
         let positions: Vec<Vec3> = raw.as_chunks::<3>().0.iter().map(|c| Vec3::new(c[0], c[1], c[2])).collect();
         let n = positions.len();
+        // Texture coordinates that don't read, or don't match the vertices, are left out (the body is drawn untextured).
+        let uv_raw = prim.get(&gltf::Semantic::TexCoords(0)).and_then(|a| self.accessor(&a, Dimensions::Vec2).ok()).filter(|v| v.len() == n * 2);
         let indices: Vec<u32> = match prim.indices() {
             Some(a) => {
                 if !matches!(a.data_type(), DataType::U8 | DataType::U16 | DataType::U32) {
@@ -755,13 +795,22 @@ impl<'d> Reader<'d, '_, '_> {
         // Only the vertices used.
         let mut map: HashMap<u32, u32> = HashMap::new();
         let mut used = Vec::new();
+        let mut used_uv: Vec<[f32; 2]> = Vec::new();
         for t in &mut tris {
             for i in t.iter_mut() {
+                let original = *i;
                 let next = used.len() as u32;
-                *i = *map.entry(*i).or_insert_with(|| {
-                    used.push(positions.get(*i as usize).copied().unwrap_or(Vec3::ZERO));
-                    next
-                });
+                *i = match map.entry(original) {
+                    std::collections::hash_map::Entry::Occupied(o) => *o.get(),
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        used.push(positions.get(original as usize).copied().unwrap_or(Vec3::ZERO));
+                        if let Some(uv) = &uv_raw {
+                            let k = original as usize * 2;
+                            used_uv.push([uv.get(k).copied().unwrap_or(0.0) as f32, uv.get(k + 1).copied().unwrap_or(0.0) as f32]);
+                        }
+                        *v.insert(next)
+                    }
+                };
             }
         }
         self.vertices = self.vertices.saturating_add(used.len());
@@ -769,7 +818,48 @@ impl<'d> Reader<'d, '_, '_> {
         if self.vertices > MAX_VERTICES || self.triangles > MAX_TRIANGLES {
             return Err(format!("more than {MAX_TRIANGLES} triangles or {MAX_VERTICES} vertices in all"));
         }
-        Ok(Some((used, tris)))
+        Ok(Some((used, tris, uv_raw.map(|_| used_uv))))
+    }
+
+    /// The base-colour texture of material `m` when it has one on `TEXCOORD_0`, read once per image.
+    fn material_texture(&mut self, m: usize) -> Option<solidcraft_doc::mesh_texture::MeshTexture> {
+        let material = self.doc.materials().nth(m)?;
+        let info = material.pbr_metallic_roughness().base_color_texture()?;
+        let image = info.texture().source();
+        let index = image.index();
+        if info.tex_coord() != 0 {
+            self.texture_notes.push(format!("image {index} uses texture coordinates {} (only the first set is read)", info.tex_coord()));
+            return None;
+        }
+        if let Some(known) = self.textures.get(&index) {
+            return known.clone();
+        }
+        let bytes: std::result::Result<Vec<u8>, String> = match image.source() {
+            gltf::image::Source::View { view, .. } => {
+                let (start, length) = (view.offset(), view.length());
+                self.buffers.get(&view.buffer()).and_then(|data| {
+                    let end = start.checked_add(length).ok_or("image view too large")?;
+                    data.get(start..end).map(<[u8]>::to_vec).ok_or_else(|| "the image runs past its buffer".to_string())
+                })
+            }
+            gltf::image::Source::Uri { uri, .. } => match uri.strip_prefix("data:") {
+                Some(rest) => rest
+                    .split_once(";base64,")
+                    .and_then(|(_, payload)| base64(payload))
+                    .ok_or_else(|| "an embedded image that isn't base64".to_string()),
+                None => relative_path(uri).and_then(|path| (self.buffers.load)(&path).map_err(|e| format!("image file `{path}`: {e}"))),
+            },
+        };
+        let texture = bytes.and_then(|b| solidcraft_doc::mesh_texture::MeshTexture::new(b).map_err(|e| e.to_string()));
+        let out = match texture {
+            Ok(t) => Some(t),
+            Err(e) => {
+                self.texture_notes.push(format!("image {index}: {e}"));
+                None
+            }
+        };
+        self.textures.insert(index, out.clone());
+        out
     }
 
     /// An accessor's values (`dims` per element) as numbers; normalized integers as fractions.

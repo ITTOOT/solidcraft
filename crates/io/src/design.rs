@@ -703,6 +703,8 @@ fn read_preview<R: Read + Seek>(reader: &mut PackageReader<R>) -> Result<DesignP
             triangles: Vec::new().into(),
             color: None,
             corner_normals: Default::default(),
+            corner_uvs: Default::default(),
+            texture: None,
         };
         decode_mesh(data.get(offset..end).ok_or_else(|| invalid("truncated preview"))?, &mut mesh)?;
         triangles = triangles.saturating_add(mesh.triangles.len() / 3);
@@ -2141,6 +2143,8 @@ mod tests {
             triangles: vec![0, 1, 2].into(),
             color: Some([0.25, 0.5, 0.75]),
             corner_normals: Default::default(),
+            corner_uvs: Default::default(),
+            texture: None,
         }
     }
 
@@ -2648,6 +2652,8 @@ mod tests {
             triangles: (0..indices).map(|i| (i % 3) as u32).collect(),
             color: None,
             corner_normals: Default::default(),
+            corner_uvs: Default::default(),
+            texture: None,
         };
         let mut doc = Document::new("Large mesh");
         doc.add_feature(FeatureKind::MeshImport { file: "large.stl".into(), meshes: vec![mesh] }, None).unwrap();

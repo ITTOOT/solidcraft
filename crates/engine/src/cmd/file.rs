@@ -2129,6 +2129,8 @@ fn saved_preview(s: &Session) -> Option<solidcraft_io::DesignPreview> {
             triangles: mesh.triangles.iter().flatten().copied().collect(),
             color: s.doc.body_color(body),
             corner_normals: mesh.triangles.iter().flatten().filter_map(|&i| mesh.normals.get(i as usize)).flat_map(|n| [n.x, n.y, n.z]).collect(),
+            corner_uvs: Default::default(),
+            texture: None,
         });
     }
     Some(preview)

@@ -1340,6 +1340,8 @@ fn draft_uses_the_picked_solid_beside_a_hidden_overlapping_mesh() {
                 triangles: mesh.triangles.iter().flatten().copied().collect(),
                 color: None,
                 corner_normals: Default::default(),
+                corner_uvs: Default::default(),
+                texture: None,
             }],
         },
         Some("Imported mesh"),

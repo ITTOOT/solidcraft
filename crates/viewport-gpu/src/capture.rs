@@ -690,6 +690,8 @@ mod tests {
             closed: true,
             hatch: Default::default(),
             values: None,
+            uvs: None,
+            texture: None,
         };
         let geometry = |opacity: f32| scene_geometry(&Scene { meshes: vec![mesh(opacity)], ..Default::default() });
 
@@ -873,6 +875,8 @@ mod tests {
             closed: true,
             hatch: Default::default(),
             values: None,
+            uvs: None,
+            texture: None,
         };
         let sc = scene_geometry(&Scene { meshes: vec![mesh], ..Default::default() });
         assert_eq!(sc.tris.len(), 0);

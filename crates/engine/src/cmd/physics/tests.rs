@@ -138,7 +138,14 @@ fn bad_parameters_are_refused_and_a_step_before_a_load_says_to_load() {
         assert!(s.execute("physics.load", &p).is_err(), "{p}");
     }
     run(&mut s, "physics.load", json!({"design": plant_design()}));
-    for p in [json!({"dt": -1}), json!({"dt": 61}), json!({"dt": "soon"}), json!({}), json!({"dt": 0.1, "signals": {"k": "on"}}), json!({"dt": 0.1, "commanded": 5})] {
+    for p in [
+        json!({"dt": -1}),
+        json!({"dt": 61}),
+        json!({"dt": "soon"}),
+        json!({}),
+        json!({"dt": 0.1, "signals": {"k": "on"}}),
+        json!({"dt": 0.1, "commanded": 5}),
+    ] {
         assert!(s.execute("physics.step", &p).is_err(), "{p}");
     }
     // a design the physics cannot run is not an error of the command: the reply says why

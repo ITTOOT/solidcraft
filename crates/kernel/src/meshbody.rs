@@ -19,6 +19,10 @@ pub struct TriMesh {
     pub positions: Vec<Vec3>,
     pub triangles: Vec<[u32; 3]>,
     pub corner_normals: Vec<[Vec3; 3]>,
+    /// Texture coordinates per triangle corner (as `corner_normals`), where `texture` is sampled.
+    pub corner_uvs: Vec<[[f32; 2]; 3]>,
+    /// The encoded base-colour image (PNG or JPEG) drawn on the triangles; opaque to the kernel.
+    pub texture: Option<std::sync::Arc<[u8]>>,
 }
 
 impl TriMesh {
@@ -47,6 +51,35 @@ impl TriMesh {
             out.tri_face.push(0);
         }
         out
+    }
+
+    /// Texture coordinates for each vertex of [`TriMesh::to_mesh`] (the same triangles in the
+    /// same order, three corners each), when the mesh has a texture and coordinates for it.
+    pub(crate) fn display_uvs(&self) -> Option<Vec<[f32; 2]>> {
+        if self.texture.is_none() || self.corner_uvs.len() != self.triangles.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.triangles.len() * 3);
+        for (index, t) in self.triangles.iter().enumerate() {
+            if t.iter().any(|&i| self.positions.get(i as usize).is_none()) {
+                continue;
+            }
+            out.extend(self.corner_uvs.get(index).copied().unwrap_or([[0.0, 0.0]; 3]));
+        }
+        Some(out)
+    }
+
+    /// Turn triangle `i` over, its corner data with it.
+    fn flip(&mut self, i: usize) {
+        if let Some(t) = self.triangles.get_mut(i) {
+            t.swap(1, 2);
+        }
+        if let Some(n) = self.corner_normals.get_mut(i) {
+            n.swap(1, 2);
+        }
+        if let Some(uv) = self.corner_uvs.get_mut(i) {
+            uv.swap(1, 2);
+        }
     }
 
     /// Measured properties of a mesh body.
@@ -95,7 +128,22 @@ pub fn mesh_body(positions: &[Vec3], triangles: &[[u32; 3]]) -> Result<Body> {
 /// A mesh with optional independent, finite nonzero shading normals per triangle corner.
 /// Welding and winding repair affect geometric indices; seams never affect connectivity.
 pub fn mesh_body_with_normals(positions: &[Vec3], triangles: &[[u32; 3]], normals: &[[Vec3; 3]]) -> Result<Body> {
+    mesh_body_textured(positions, triangles, normals, &[], None)
+}
+
+/// A mesh with optional shading normals and, for a textured mesh, texture coordinates per
+/// triangle corner (one triple per triangle, finite) and its encoded base-colour image. The
+/// coordinates follow their triangles through welding and winding repair; without an image (or
+/// with the wrong number of coordinates) the body is untextured.
+pub fn mesh_body_textured(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+    normals: &[[Vec3; 3]],
+    uvs: &[[[f32; 2]; 3]],
+    texture: Option<std::sync::Arc<[u8]>>,
+) -> Result<Body> {
     let _span = solidcraft_profile::span("kernel", "mesh_body");
+    let textured = texture.is_some() && uvs.len() == triangles.len() && uvs.iter().flatten().flatten().all(|v| v.is_finite());
     if triangles.len() > MAX_TRIANGLES {
         return Err(KernelError::Invalid(format!("mesh with {} triangles (limit {MAX_TRIANGLES})", triangles.len())));
     }
@@ -129,17 +177,20 @@ pub fn mesh_body_with_normals(positions: &[Vec3], triangles: &[[u32; 3]], normal
         if let Some(n) = normals.get(index) {
             out.corner_normals.push(*n);
         }
+        if textured && let Some(uv) = uvs.get(index) {
+            out.corner_uvs.push(*uv);
+        }
+    }
+    if textured {
+        out.texture = texture;
     }
     if out.triangles.is_empty() {
         return Err(KernelError::Invalid("mesh has no triangles".into()));
     }
     unify_winding(&mut out);
     if out.volume6() < 0.0 && is_closed(&out) {
-        for (i, t) in out.triangles.iter_mut().enumerate() {
-            t.swap(1, 2);
-            if let Some(n) = out.corner_normals.get_mut(i) {
-                n.swap(1, 2);
-            }
+        for i in 0..out.triangles.len() {
+            out.flip(i);
         }
     }
     Ok(Body::of_mesh(out))
@@ -175,13 +226,8 @@ fn unify_winding(m: &mut TriMesh) {
                         continue;
                     }
                     done[j] = true;
-                    if let Some(u) = m.triangles.get_mut(j)
-                        && runs(u, a, b)
-                    {
-                        u.swap(1, 2);
-                        if let Some(n) = m.corner_normals.get_mut(j) {
-                            n.swap(1, 2);
-                        }
+                    if m.triangles.get(j).is_some_and(|u| runs(u, a, b)) {
+                        m.flip(j);
                     }
                     stack.push(j);
                 }
@@ -223,6 +269,15 @@ impl Body {
     pub fn triangle_corner_normals(&self) -> Option<&[[Vec3; 3]]> {
         self.mesh.as_ref().map(|m| m.corner_normals.as_slice())
     }
+    /// The encoded base-colour image of a textured mesh body.
+    pub fn mesh_texture(&self) -> Option<&std::sync::Arc<[u8]>> {
+        self.mesh.as_ref().and_then(|m| m.texture.as_ref())
+    }
+    /// Texture coordinates for each vertex of the body's display mesh ([`Body::mesh`]), for a
+    /// textured mesh body.
+    pub fn display_uvs(&self) -> Option<Vec<[f32; 2]>> {
+        self.mesh.as_ref().and_then(|m| m.display_uvs())
+    }
     /// Does a mesh body enclose a volume (every side shared by two triangles)?
     pub fn is_closed_mesh(&self) -> bool {
         self.mesh.as_ref().is_some_and(|m| is_closed(m))
@@ -257,13 +312,12 @@ impl Body {
             positions: tm.positions.iter().map(|p| f(*p)).collect(),
             triangles: tm.triangles.clone(),
             corner_normals: tm.corner_normals.iter().map(|n| n.map(normal)).collect(),
+            corner_uvs: tm.corner_uvs.clone(),
+            texture: tm.texture.clone(),
         };
         if det < 0.0 {
-            for (i, t) in out.triangles.iter_mut().enumerate() {
-                t.swap(1, 2);
-                if let Some(n) = out.corner_normals.get_mut(i) {
-                    n.swap(1, 2);
-                }
+            for i in 0..out.triangles.len() {
+                out.flip(i);
             }
         }
         let mut placed = Body::of_mesh(out);
