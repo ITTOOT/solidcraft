@@ -94,6 +94,34 @@ pub struct ModelPlan {
     pub envelope: [f64; 3],
     /// Motors, sensors and peripherals added by `devices::add_devices`.
     pub devices: Vec<crate::devices::Device>,
+    /// A design built in the Enhanced (mesh) standard: the parts whose bodies are library meshes in Solidcraft.
+    pub meshes: Vec<PartMesh>,
+}
+
+/// One part of a design whose visual is a library mesh: the design bodies it replaced (they are not bodies in
+/// Solidcraft, but stay in the plan for the picture and the physics) and the mesh bodies Solidcraft has instead.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartMesh {
+    pub part: String,
+    pub replaced: Vec<String>,
+    pub bodies: Vec<MeshBody>,
+}
+
+/// A body of a library mesh with its own look, so a state colour can be put back when the state ends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshBody {
+    pub name: String,
+    pub rgb: [u8; 3],
+    pub opacity: f64,
+    pub metallic: f64,
+    pub roughness: f64,
+}
+
+impl ModelPlan {
+    /// Is `body` a body of the plan that Solidcraft does not have (a mesh stands in for it)?
+    pub fn replaced(&self, part: &str, body: &str) -> bool {
+        self.meshes.iter().any(|m| m.part == part && m.replaced.iter().any(|r| r == body))
+    }
 }
 
 fn role_for(roles: &[(String, Vec<char>)], letter: char) -> Option<&str> {
@@ -160,7 +188,7 @@ pub fn plan(inf: &Inference, stations: &[StationPoint], roles: &[(String, Vec<ch
     if placed > 0 {
         notes.push(format!("{placed} stations placed on the floor from the station table."));
     }
-    Some(ModelPlan { origin: [-GIRDER_OVERRUN, -GIRDER_WIDTH, 0.0], raw: None, parts, joints, notes, envelope: [lx + 2.0 * GIRDER_OVERRUN, ly + 2.0 * GIRDER_WIDTH, h + GIRDER_DEPTH], devices: Vec::new() })
+    Some(ModelPlan { origin: [-GIRDER_OVERRUN, -GIRDER_WIDTH, 0.0], raw: None, parts, joints, notes, envelope: [lx + 2.0 * GIRDER_OVERRUN, ly + 2.0 * GIRDER_WIDTH, h + GIRDER_DEPTH], devices: Vec::new(), meshes: Vec::new() })
 }
 
 impl ModelPlan {

@@ -416,17 +416,48 @@ pub fn shades(plan: &ModelPlan, m: &Motion) -> Vec<Shade> {
         .collect()
 }
 
+/// What a moving part shows: `None` when it is not a moving part, `Some(None)` standing ("ready": its own colours),
+/// `Some(Some(c))` its axis' motor state (green moving, red off or at a limit...).
+fn part_state(plan: &ModelPlan, shades: &[Shade], part: &str) -> Option<(usize, Option<[u8; 3]>)> {
+    let axis = plan.joints.iter().position(|j| j.b == part)?;
+    let motor = plan.devices.iter().find(|d| d.kind == Kind::Motor && d.axis == Some(axis as i64))?;
+    let c = shades.iter().find(|s| s.name == motor.name).map(|s| s.rgb).unwrap_or(READY_BLUE);
+    Some((axis, if c == READY_BLUE { None } else { Some(c) }))
+}
+
 /// The colour of each moving part: its axis' motor shade, so "the hoist axis" is red off, green moving.
 pub fn part_shade(plan: &ModelPlan, shades: &[Shade], part: &str) -> Option<[u8; 3]> {
-    let axis = plan.joints.iter().position(|j| j.b == part)? as i64;
-    let motor = plan.devices.iter().find(|d| d.kind == Kind::Motor && d.axis == Some(axis))?;
-    let c = shades.iter().find(|s| s.name == motor.name).map(|s| s.rgb).unwrap_or(READY_BLUE);
+    let (axis, state) = part_state(plan, shades, part)?;
     // standing (blue "ready") the transport shows its own colours; the moving and fault colours are the motor's
-    Some(if c == READY_BLUE { [BRIDGE_YELLOW, TROLLEY_ORANGE, HOOK_YELLOW][(axis as usize).min(2)] } else { c })
+    Some(state.unwrap_or([BRIDGE_YELLOW, TROLLEY_ORANGE, HOOK_YELLOW][axis.min(2)]))
+}
+
+/// The colour of each body of a library mesh: its moving part's state colour while there is one, else the mesh's own
+/// look (sent back so a state colour does not stay). The `MeshBody` is given when it is the own look.
+fn mesh_colours<'a>(plan: &'a ModelPlan, shades: &[Shade]) -> Vec<(String, [u8; 3], Option<&'a crate::model::MeshBody>)> {
+    let mut out = Vec::new();
+    for m in &plan.meshes {
+        let state = part_state(plan, shades, &m.part).and_then(|(_, s)| s);
+        for b in &m.bodies {
+            match state {
+                Some(c) => out.push((b.name.clone(), c, None)),
+                None => out.push((b.name.clone(), b.rgb, Some(b))),
+            }
+        }
+    }
+    out
 }
 
 /// The colour of every body of the plan: structure quiet, moving parts in their motor's shade, devices in theirs.
+/// A design body that a library mesh stands in for is listed too (the bridge's picture draws it); the mesh's own
+/// bodies follow, with their part's state colour or their own look.
 pub fn body_colours(plan: &ModelPlan, shades: &[Shade]) -> Vec<(String, [u8; 3])> {
+    let mut out = design_body_colours(plan, shades);
+    out.extend(mesh_colours(plan, shades).into_iter().map(|(n, c, _)| (n, c)));
+    out
+}
+
+fn design_body_colours(plan: &ModelPlan, shades: &[Shade]) -> Vec<(String, [u8; 3])> {
     let mut out = Vec::new();
     for p in &plan.parts {
         let moving = part_shade(plan, shades, &p.name);
@@ -453,13 +484,37 @@ pub fn body_colours(plan: &ModelPlan, shades: &[Shade]) -> Vec<(String, [u8; 3])
 /// `appearance.assign` commands for the structure's quiet colours and every device's shade, one command per colour.
 pub fn colour_commands(plan: &ModelPlan, shades: &[Shade]) -> Vec<Json> {
     let mut by: Vec<([u8; 3], Vec<String>)> = Vec::new();
-    for (body, c) in body_colours(plan, shades) {
-        match by.iter_mut().find(|(k, _)| *k == c) {
-            Some((_, v)) => v.push(body),
-            None => by.push((c, vec![body])),
+    // a design body a mesh stands in for is not a body in Solidcraft: naming it would refuse the whole command
+    let owner = |body: &str| plan.parts.iter().find(|p| p.bodies.iter().any(|b| b.name == body)).map(|p| p.name.as_str()).unwrap_or("");
+    let mut own: Vec<(&crate::model::MeshBody, Vec<String>)> = Vec::new();
+    let mut add = |c: [u8; 3], body: String| match by.iter_mut().find(|(k, _)| *k == c) {
+        Some((_, v)) => v.push(body),
+        None => by.push((c, vec![body])),
+    };
+    for (body, c) in design_body_colours(plan, shades) {
+        if !plan.replaced(owner(&body), &body) {
+            add(c, body);
         }
     }
-    by.into_iter().map(|(c, bodies)| json!({"command":"appearance.assign","params":{"bodies":bodies,"color":hex(c)}})).collect()
+    for (body, c, look) in mesh_colours(plan, shades) {
+        match look {
+            // the mesh's own look comes back with its finish (a plain colour would lose the metal)
+            Some(l) => match own.iter_mut().find(|(k, _)| k.rgb == l.rgb && k.opacity == l.opacity && k.metallic == l.metallic && k.roughness == l.roughness) {
+                Some((_, v)) => v.push(body),
+                None => own.push((l, vec![body])),
+            },
+            None => add(c, body),
+        }
+    }
+    let mut out: Vec<Json> = by.into_iter().map(|(c, bodies)| json!({"command":"appearance.assign","params":{"bodies":bodies,"color":hex(c)}})).collect();
+    for (l, bodies) in own {
+        let mut params = json!({"bodies": bodies, "color": hex(l.rgb), "opacity": l.opacity});
+        if l.opacity >= 1.0 {
+            params["pbr"] = json!({"metallic": l.metallic, "roughness": l.roughness, "dielectric_ior": 1.5});
+        }
+        out.push(json!({"command":"appearance.assign","params":params}));
+    }
+    out
 }
 
 /// The signals worth reading for the devices: status bits of each axis, limit bits and the peripherals' signals.

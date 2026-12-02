@@ -8,7 +8,7 @@
 //! hoist stroke. Nothing here invents a position: with no stations a plain scale is used and the plan says so.
 
 use crate::infer::StationPoint;
-use crate::model::{Body, JointPlan, ModelPlan, Part};
+use crate::model::{Body, JointPlan, MeshBody, ModelPlan, Part, PartMesh};
 use serde_json::Value as Json;
 
 fn f(v: &Json) -> f64 {
@@ -111,7 +111,49 @@ pub fn from_design(base: &ModelPlan, design: &Json, script: Vec<Json>, stations:
         }
     }
     let origin = [if min[0] == f64::MAX { 0.0 } else { min[0] }, if min[1] == f64::MAX { 0.0 } else { min[1] }, 0.0];
-    Ok(ModelPlan { origin, raw: Some(script), parts, joints, notes, envelope: env, devices: Vec::new() })
+    let meshes = meshes_of(design);
+    if !meshes.is_empty() {
+        notes.push(format!("Enhanced (mesh) standard: {} parts are library meshes in Solidcraft; the physics keeps the design's frames and sizes.", meshes.len()));
+    }
+    Ok(ModelPlan { origin, raw: Some(script), parts, joints, notes, envelope: env, devices: Vec::new(), meshes })
+}
+
+/// `#rrggbb` as RGB.
+fn rgb_of(hex: &str) -> Option<[u8; 3]> {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let c = |i: usize| h.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
+    Some([c(0)?, c(2)?, c(4)?])
+}
+
+/// The parts the design agent built from library meshes (`visual.parts` of design.json, the mesh standard only).
+fn meshes_of(design: &Json) -> Vec<PartMesh> {
+    let Some(parts) = design["visual"]["parts"].as_object() else { return Vec::new() };
+    parts
+        .iter()
+        .map(|(part, v)| PartMesh {
+            part: part.clone(),
+            replaced: v["replaced"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            bodies: v["bodies"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|b| {
+                            Some(MeshBody {
+                                name: b["name"].as_str()?.to_string(),
+                                rgb: rgb_of(b["color"].as_str().unwrap_or(""))?,
+                                opacity: b["opacity"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0),
+                                metallic: b["metallic"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0),
+                                roughness: b["roughness"].as_f64().unwrap_or(0.55).clamp(0.045, 1.0),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -180,6 +222,33 @@ mod tests {
         assert!(cmds.iter().any(|c| c["command"] == "component.move_bodies" && c["params"]["bodies"][0] == "Motor X"));
         p.raw = None;
         assert!(map_through(&[], 7.0) == 7.0);
+    }
+
+    #[test]
+    fn a_mesh_design_colours_its_mesh_bodies_and_never_names_the_bodies_the_meshes_replaced() {
+        use crate::devices::{colour_commands, hex, Device, Kind, Shade, MOVING_GREEN};
+        let mut d = design();
+        d["visual"] = json!({"standard":"cad-import","parts":{"Gantry bridge":{"mesh":"Gantry bridge mesh","replaced":["Gantry bridge beam"],"bodies":[
+            {"name":"Gantry bridge mesh (steel)","color":"#8a9099","opacity":1.0,"metallic":0.6,"roughness":0.4},
+            {"name":"Gantry bridge mesh (motor_blue)","color":"#1f5fbf","opacity":1.0,"metallic":0.0,"roughness":0.5}]}}});
+        let mut p = from_design(&base(), &d, vec![], &stations()).unwrap();
+        assert_eq!(p.meshes.len(), 1);
+        assert!(p.replaced("Gantry bridge", "Gantry bridge beam") && !p.replaced("Gantry trolley", "Gantry trolley body"));
+        assert_eq!(p.parts.iter().find(|q| q.name == "Gantry bridge").unwrap().bodies[0].name, "Gantry bridge beam", "the plan keeps the design's box for the picture and the physics");
+        let named = |cmds: &[serde_json::Value]| cmds.iter().flat_map(|c| c["params"]["bodies"].as_array().cloned().unwrap_or_default()).filter_map(|b| b.as_str().map(str::to_string)).collect::<Vec<_>>();
+        // standing (and in production): the mesh bodies get their own looks back, with their finish
+        let standing = colour_commands(&p, &[]);
+        assert!(!named(&standing).contains(&"Gantry bridge beam".to_string()), "a replaced body would refuse the whole command");
+        let steel = standing.iter().find(|c| c["params"]["bodies"][0] == "Gantry bridge mesh (steel)").unwrap();
+        assert_eq!((steel["params"]["color"].as_str(), steel["params"]["pbr"]["metallic"].as_f64()), (Some("#8a9099"), Some(0.6)));
+        // moving (testing look): every body of the bridge mesh shows the X motor's state colour
+        p.devices.push(Device { name: "Motor X".into(), kind: Kind::Motor, part: "Gantry bridge".into(), body: "Motor X".into(), axis: Some(0), limit: None, trigger: None, station: None, key: None, fault_key: None });
+        let moving = colour_commands(&p, &[Shade { name: "Motor X".into(), kind: Kind::Motor, rgb: MOVING_GREEN, state: "moving".into(), number: String::new() }]);
+        let green = moving.iter().find(|c| c["params"]["color"] == hex(MOVING_GREEN)).unwrap();
+        assert!(["Gantry bridge mesh (steel)", "Gantry bridge mesh (motor_blue)"].iter().all(|b| green["params"]["bodies"].as_array().unwrap().iter().any(|x| x == b)));
+        assert!(!named(&moving).contains(&"Gantry bridge beam".to_string()));
+        // a design with no visual block is the solid design as before
+        assert!(from_design(&base(), &design(), vec![], &stations()).unwrap().meshes.is_empty());
     }
 
     #[test]
