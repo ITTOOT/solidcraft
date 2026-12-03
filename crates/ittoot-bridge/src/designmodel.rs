@@ -247,6 +247,11 @@ mod tests {
         let green = moving.iter().find(|c| c["params"]["color"] == hex(MOVING_GREEN)).unwrap();
         assert!(["Gantry bridge mesh (steel)", "Gantry bridge mesh (motor_blue)"].iter().all(|b| green["params"]["bodies"].as_array().unwrap().iter().any(|x| x == b)));
         assert!(!named(&moving).contains(&"Gantry bridge beam".to_string()));
+        // the device's marker box: in the mesh standard it is neither built nor named (the meshes draw the real motor)
+        p.parts.iter_mut().find(|q| q.name == "Gantry bridge").unwrap().bodies.push(crate::model::Body { name: "Motor X".into(), corner: [0.0; 3], size: [100.0; 3] });
+        p.raw = Some(vec![]);
+        assert!(!named(&colour_commands(&p, &[])).contains(&"Motor X".to_string()));
+        assert!(!p.commands().iter().any(|c| c["params"]["body_name"] == "Motor X"), "no plain box among the meshes");
         // a design with no visual block is the solid design as before
         assert!(from_design(&base(), &design(), vec![], &stations()).unwrap().meshes.is_empty());
     }

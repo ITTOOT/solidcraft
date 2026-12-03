@@ -118,9 +118,15 @@ pub struct MeshBody {
 }
 
 impl ModelPlan {
-    /// Is `body` a body of the plan that Solidcraft does not have (a mesh stands in for it)?
+    /// Is `body` a body of the plan that Solidcraft does not have? A mesh stands in for it, or it is a device's marker
+    /// box in a mesh-standard design (the meshes draw the real motors and sensors, and the moving parts show the state).
     pub fn replaced(&self, part: &str, body: &str) -> bool {
-        self.meshes.iter().any(|m| m.part == part && m.replaced.iter().any(|r| r == body))
+        self.meshes.iter().any(|m| m.part == part && m.replaced.iter().any(|r| r == body)) || self.device_marker_left_out(body)
+    }
+
+    /// In the mesh standard the devices' marker boxes are not built: no plain box shows among the library meshes.
+    pub fn device_marker_left_out(&self, body: &str) -> bool {
+        !self.meshes.is_empty() && self.devices.iter().any(|d| d.body == body)
     }
 }
 
@@ -199,7 +205,7 @@ impl ModelPlan {
             let mut c = raw.clone();
             let own: Vec<String> = raw.iter().filter(|x| x["command"] == "component.create").filter_map(|x| x["params"]["name"].as_str().map(str::to_string)).collect();
             for p in &self.parts {
-                let bodies: Vec<&Body> = p.bodies.iter().filter(|b| self.devices.iter().any(|d| d.body == b.name)).collect();
+                let bodies: Vec<&Body> = p.bodies.iter().filter(|b| self.devices.iter().any(|d| d.body == b.name) && !self.device_marker_left_out(&b.name)).collect();
                 if bodies.is_empty() {
                     continue;
                 }
