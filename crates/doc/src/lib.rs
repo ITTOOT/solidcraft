@@ -46,6 +46,7 @@ pub use format_offsets::whole_profile_selection_from_value;
 pub use inline_params::Defined;
 pub mod joints;
 mod lineage;
+pub mod mesh_texture;
 pub mod metadata;
 pub use metadata::Metadata;
 pub mod motion;

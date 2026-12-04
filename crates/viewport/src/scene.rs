@@ -21,6 +21,48 @@ impl Rgb {
     }
 }
 
+/// A decoded base-colour image of a textured mesh: RGBA8, sRGB, rows from the top (as glTF
+/// reads texture coordinates: v = 0 is the image's top row). It repeats outside 0..1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneTexture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+    /// The same image has the same key (an upload is shared).
+    pub key: u64,
+}
+
+impl SceneTexture {
+    /// The colour at (u, v), bilinear between the four nearest texels, as 0..1 per channel (sRGB).
+    pub fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        let (w, h) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        if !(u.is_finite() && v.is_finite())
+            || self.rgba.len() < (self.width as usize) * (self.height as usize) * 4
+            || self.width == 0
+            || self.height == 0
+        {
+            return [1.0; 4];
+        }
+        let x = (u - u.floor()) * w - 0.5;
+        let y = (v - v.floor()) * h - 0.5;
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let texel = |xi: f32, yi: f32| {
+            let xi = (xi.rem_euclid(w)) as usize;
+            let yi = (yi.rem_euclid(h)) as usize;
+            let k = (yi * self.width as usize + xi) * 4;
+            let p = |c: usize| f32::from(self.rgba.get(k + c).copied().unwrap_or(255)) / 255.0;
+            [p(0), p(1), p(2), p(3)]
+        };
+        let (a, b, c, d) = (texel(x0, y0), texel(x0 + 1.0, y0), texel(x0, y0 + 1.0), texel(x0 + 1.0, y0 + 1.0));
+        std::array::from_fn(|i| {
+            let top = a[i] + (b[i] - a[i]) * fx;
+            let bottom = c[i] + (d[i] - c[i]) * fx;
+            top + (bottom - top) * fy
+        })
+    }
+}
+
 pub struct SceneMesh {
     pub mesh: Arc<Mesh>,
     pub color: Rgb,
@@ -38,17 +80,27 @@ pub struct SceneMesh {
     /// A value at each of the mesh's positions, in order (a measured curvature, say), that
     /// [`crate::AnalysisMode::Values`] colours the body by; `None` for a body without.
     pub values: Option<Arc<Vec<f32>>>,
+    /// Texture coordinates at each of the mesh's positions, in order, for `texture`; `None` for
+    /// a body without.
+    pub uvs: Option<Arc<Vec<[f32; 2]>>>,
+    /// The base-colour image of a textured mesh, multiplied with `color` where it is drawn.
+    pub texture: Option<Arc<SceneTexture>>,
 }
 
 impl SceneMesh {
     /// A solid body in `color`, with no face of its own look.
     pub fn solid(mesh: Arc<Mesh>, color: Rgb) -> SceneMesh {
-        SceneMesh { mesh, color, face_colors: Vec::new(), opacity: 1.0, closed: true, hatch: Hatch(0), values: None }
+        SceneMesh { mesh, color, face_colors: Vec::new(), opacity: 1.0, closed: true, hatch: Hatch(0), values: None, uvs: None, texture: None }
     }
 
     /// An open sheet in `color` (not [`SceneMesh::closed`]).
     pub fn sheet(mesh: Arc<Mesh>, color: Rgb) -> SceneMesh {
         SceneMesh { closed: false, ..SceneMesh::solid(mesh, color) }
+    }
+
+    /// Is the body drawn with its texture? (It has an image and a texture coordinate per position.)
+    pub fn textured(&self) -> bool {
+        self.texture.is_some() && self.uvs.as_ref().is_some_and(|uv| uv.len() == self.mesh.positions.len())
     }
 
     /// Is the body drawn see-through? (Its opacity is below [`SEE_THROUGH`].)

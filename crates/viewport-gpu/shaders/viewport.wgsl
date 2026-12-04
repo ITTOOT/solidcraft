@@ -130,13 +130,38 @@ struct TOut {
     // every vertex shader that gives none: a struct's fields start at zero).
     @location(4) v: f32,
     @location(5) @interpolate(flat) hv: u32,
+    // A textured mesh body's texture coordinates, and 1 + its image's layer (0: untextured, as
+    // every vertex shader but `vs_tri` leaves it).
+    @location(6) uv: vec2<f32>,
+    @location(7) @interpolate(flat) tl: u32,
 };
 
+// Textured mesh bodies' base-colour images (`mesh_textures.rs`), a layer each, sRGB bytes.
+@group(0) @binding(7) var mesh_tex: texture_2d_array<f32>;
+@group(0) @binding(8) var mesh_s: sampler;
+
+/// A face's colour before lighting: its palette colour, times its image where the body is
+/// textured (in sRGB, as the software raster multiplies them; the body's alpha stays).
+fn base_color(i: TOut) -> vec4<f32> {
+    // No image for the layer (the 1 × 1 stand-in, or a palette with fewer images): plain colour.
+    if (i.tl == 0u || textureDimensions(mesh_tex).x < 2u || i.tl > textureNumLayers(mesh_tex)) { return i.c; }
+    let t = textureSampleLevel(mesh_tex, mesh_s, i.uv, i32(i.tl - 1u), 0.0);
+    return vec4<f32>(i.c.rgb * t.rgb, i.c.a);
+}
+
 /// A built triangle's vertex: its value word is an f32's bits, or all ones for none
-/// (`NO_VALUE`).
+/// (`NO_VALUE`). A textured vertex has its image's layer in the palette word's top byte and
+/// its texture coordinates in the value word: 16-bit fixed point each, steps of 1 / 2048 from -8
+/// (`mesh_textures.rs`).
 @vertex
-fn vs_tri(@location(0) local: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: u32, @location(3) value: u32) -> TOut {
-    var o = tri_vertex(local, n, c);
+fn vs_tri(@location(0) local: vec3<f32>, @location(1) n: vec3<f32>, @location(2) word: u32, @location(3) value: u32) -> TOut {
+    var o = tri_vertex(local, n, word & 0xffffffu);
+    let layer = word >> 24u;
+    if (layer != 0u) {
+        o.uv = vec2<f32>(f32(value & 0xffffu), f32(value >> 16u)) / 2048.0 - vec2<f32>(8.0);
+        o.tl = layer;
+        return o;
+    }
     let none = value == 0xffffffffu;
     o.v = select(bitcast<f32>(value), 0.0, none);
     o.hv = select(1u, 0u, none);
@@ -750,7 +775,8 @@ fn fs_tri(i: TOut) -> @location(0) vec4<f32> {
 fn fs_hl_hover(i: TOut) -> @location(0) vec4<f32> {
     if (clipped(i.wp)) { discard; }
     // An opaque body keeps its finish under the hover; a faded or see-through one stays plain.
-    return lit_color(i, 1.0, vec4<f32>(i.c.rgb + u.tint.rgb, i.c.a), i.c.a > 0.99);
+    let base = base_color(i);
+    return lit_color(i, 1.0, vec4<f32>(base.rgb + u.tint.rgb, base.a), base.a > 0.99);
 }
 
 /// A whole selected body, lit over the model from its own plan triangles in the selection colour.
@@ -769,7 +795,7 @@ fn fs_tri_all(i: TOut) -> @location(0) vec4<f32> {
 
 /// See-through, faded and reference faces: lit as before, without a material finish.
 fn shade(i: TOut) -> vec4<f32> {
-    return lit_color(i, 1.0, i.c, false);
+    return lit_color(i, 1.0, base_color(i), false);
 }
 
 fn product_light_unit(v: vec3<f32>) -> vec3<f32> {
@@ -804,7 +830,7 @@ fn product_light_sample(k: u32, p: vec3<f32>) -> mat2x3<f32> {
 
 /// An opaque face, with its material finish where the viewport shows them.
 fn lit(i: TOut, visibility: f32) -> vec4<f32> {
-    return lit_color(i, visibility, i.c, true);
+    return lit_color(i, visibility, base_color(i), true);
 }
 
 /// sRGB to linear light, exact (the straight segment too, which `to_linear` leaves out).

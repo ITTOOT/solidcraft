@@ -1436,6 +1436,9 @@ struct BodyDraw {
     on_gpu: bool,
     /// The body's first face slot: stable while the body exists, so cached block indices are.
     slot_base: u32,
+    /// A textured mesh body's texture coordinates (one pair per vertex of `mesh`) and its image's
+    /// layer in the scene's palette.
+    texturing: Option<(std::sync::Arc<Vec<[f32; 2]>>, u32)>,
     edge: crate::gpu::PaletteIndex,
     hidden_edge: crate::gpu::PaletteIndex,
     /// The most its edges may move when simplified (mm; 0: drawn as meshed), from where the view
@@ -1452,6 +1455,7 @@ impl BodyDraw {
         (std::sync::Arc::as_ptr(&self.mesh) as usize).hash(&mut h);
         self.place.iter().flatten().flatten().for_each(|v| v.to_bits().hash(&mut h));
         (self.faded, self.closed, self.on_gpu, shaded, edges, hidden_edges, markers, self.slot_base, self.edge.0, self.hidden_edge.0).hash(&mut h);
+        self.texturing.as_ref().map(|(uv, layer)| (std::sync::Arc::as_ptr(uv) as usize, *layer)).hash(&mut h);
         h.finish()
     }
 
@@ -1472,9 +1476,16 @@ impl BodyDraw {
             };
             // Exactly three vertices per triangle, in mesh order: a class change regenerates the
             // runs without touching the vertices (see `reindex_block`).
+            let texturing = self.texturing.as_ref().filter(|(uv, _)| uv.len() == m.positions.len());
             for (ti, t) in m.triangles.iter().enumerate() {
                 let [a, b, c] = t.map(corner);
-                out.triangle([a.0, b.0, c.0], [a.1, b.1, c.1], color(ti), class(ti));
+                match texturing {
+                    Some((uvs, layer)) => {
+                        let uv = t.map(|k| uvs.get(k as usize).copied().unwrap_or([0.0, 0.0]));
+                        out.triangle_textured([a.0, b.0, c.0], [a.1, b.1, c.1], uv, color(ti), *layer, class(ti));
+                    }
+                    None => out.triangle([a.0, b.0, c.0], [a.1, b.1, c.1], color(ti), class(ti)),
+                }
             }
         }
         let placed = |p: Vec3| self.place.as_ref().map_or(p, |m| solidcraft_engine::doc::apply_point(m, p));
@@ -2073,7 +2084,13 @@ fn body_scene(
             face_classes.push(class);
         }
         let closed = b.is_closed();
-        let class = plan_class(app, &face_classes);
+        // A textured mesh body (an imported glTF's base-colour image) is built here, with its
+        // texture coordinates: never from a plan or as an instance.
+        let texturing = match solidcraft_engine::doc::mesh_texture::scene_texturing(&b.body) {
+            (Some(uvs), Some(image)) if shaded => sc.texture_layer(&image).map(|layer| (uvs, layer)),
+            _ => None,
+        };
+        let class = plan_class(app, &face_classes).filter(|_| texturing.is_none());
         // The plan is built only for a body with a class.
         let planned = class.and_then(|class| Some((drawn_plan(app, b, true)?, class)));
         let on_gpu = planned.is_some();
@@ -2095,8 +2112,9 @@ fn body_scene(
             crate::gpu::InstanceLook::Opaque | crate::gpu::InstanceLook::Pbr => 255,
         };
         set_palette_color(&mut arena, &mut sc.palette, slots.instance, [col[0], col[1], col[2], alpha]);
-        let instanced =
-            (!on_gpu && face_looks.is_empty()).then(|| instances.place(b, slots.instance, look, app.viewport.gpu.is_some_and(|g| g.oit))).flatten();
+        let instanced = (!on_gpu && face_looks.is_empty() && texturing.is_none())
+            .then(|| instances.place(b, slots.instance, look, app.viewport.gpu.is_some_and(|g| g.oit)))
+            .flatten();
         let name = b.name.clone();
         let edge_tol = if edges { app.viewport.lod.lock().map_or(0.0, |l| l.edge_tolerance(b)) } else { 0.0 };
         let body = match instanced {
@@ -2111,6 +2129,7 @@ fn body_scene(
                 closed,
                 on_gpu: true,
                 slot_base: slots.faces,
+                texturing: None,
                 edge: slots.edge,
                 hidden_edge: slots.hidden_edge,
                 edge_tol,
@@ -2126,6 +2145,7 @@ fn body_scene(
                 closed,
                 on_gpu,
                 slot_base: slots.faces,
+                texturing,
                 edge: slots.edge,
                 hidden_edge: slots.hidden_edge,
                 edge_tol,
@@ -11567,6 +11587,8 @@ mod tests {
             triangles: [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3].into(),
             color: Some([0.8, 0.3, 0.1]),
             corner_normals: Default::default(),
+            corner_uvs: Default::default(),
+            texture: None,
         }];
         let id = doc.add_feature(FeatureKind::MeshImport { file: "small.stl".into(), meshes }, Some("Mesh")).unwrap();
         doc.feature_mut(id).unwrap().component = component;
@@ -11611,7 +11633,15 @@ mod tests {
                 })
             })
             .collect();
-        let meshes = vec![MeshData { name: "Grid".into(), positions, triangles, color: None, corner_normals: Default::default() }];
+        let meshes = vec![MeshData {
+            name: "Grid".into(),
+            positions,
+            triangles,
+            color: None,
+            corner_normals: Default::default(),
+            corner_uvs: Default::default(),
+            texture: None,
+        }];
         doc.add_feature(FeatureKind::MeshImport { file: "grid.stl".into(), meshes }, Some("Grid")).unwrap();
         let mut app = SolveApp::new(solidcraft_engine::Session::new(doc), crate::Services::default());
         app.ui.ground_shadow = false;
@@ -11671,6 +11701,8 @@ mod tests {
             triangles: (0..u32::try_from(corners.len()).unwrap()).collect(),
             color: None,
             corner_normals: Default::default(),
+            corner_uvs: Default::default(),
+            texture: None,
         }];
         doc.add_feature(FeatureKind::MeshImport { file: "grid.stl".into(), meshes }, Some("Grid")).unwrap();
         let mut app = SolveApp::new(solidcraft_engine::Session::new(doc), crate::Services::default());
@@ -11707,6 +11739,8 @@ mod tests {
             triangles: (0..u32::try_from(corners.len()).unwrap()).collect(),
             color: None,
             corner_normals: Default::default(),
+            corner_uvs: Default::default(),
+            texture: None,
         }];
         doc.add_feature(FeatureKind::MeshImport { file: "scan.stl".into(), meshes }, Some("Scan")).unwrap();
         let mut app = SolveApp::new(solidcraft_engine::Session::new(doc), crate::Services::default());
@@ -17360,6 +17394,8 @@ mod grid_plane_tests {
                 triangles: vec![0, 1, 2].into(),
                 color: None,
                 corner_normals: Default::default(),
+                corner_uvs: Default::default(),
+                texture: None,
             })
             .collect();
         doc.add_feature(FeatureKind::MeshImport { file: "synthetic.stl".into(), meshes }, Some("Panels")).unwrap();

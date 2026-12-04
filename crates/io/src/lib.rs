@@ -466,6 +466,8 @@ pub fn mesh_import_feature_in(bytes: &[u8], file: &str, mm_per_unit: f64) -> Res
             triangles: o.triangles.iter().flatten().copied().collect(),
             color: o.color,
             corner_normals: o.corner_normals.iter().flatten().flat_map(|n| [n.x, n.y, n.z]).collect(),
+            corner_uvs: Default::default(),
+            texture: None,
         });
     }
     let name = match objects.as_slice() {

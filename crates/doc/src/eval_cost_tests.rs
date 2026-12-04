@@ -1018,6 +1018,8 @@ fn shared_imported_mesh_inputs_keep_payload_identity_and_invalidate_replacements
                     triangles: Arc::from([0, 1, 2]),
                     color: None,
                     corner_normals: Default::default(),
+                    corner_uvs: Default::default(),
+                    texture: None,
                 }],
             },
             None,
@@ -1249,6 +1251,8 @@ fn comparing_a_copied_mesh_does_not_read_its_shared_arrays() {
         triangles: Arc::from([0, 1, 2]),
         color: None,
         corner_normals: Default::default(),
+        corner_uvs: Default::default(),
+        texture: None,
     };
     let copy = mesh.clone();
     assert!(copy == mesh, "a copy shares the arrays and is the same mesh without reading them");
@@ -2717,6 +2721,8 @@ fn imported_meshes() -> Document {
             triangles: [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3].into(),
             color: Some([0.2, 0.4, 0.6]),
             corner_normals: Default::default(),
+            corner_uvs: Default::default(),
+            texture: None,
         })
         .collect();
     let id = doc.add_feature(FeatureKind::MeshImport { file: "tetrahedra.stl".into(), meshes }, Some("Meshes")).unwrap();

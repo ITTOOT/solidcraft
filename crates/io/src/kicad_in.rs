@@ -1260,6 +1260,8 @@ fn mesh_data(name: String, positions: Vec<Vec3>, triangles: Vec<[u32; 3]>, color
         triangles: triangles.into_iter().flatten().collect(),
         corner_normals: Default::default(),
         color,
+        corner_uvs: Default::default(),
+        texture: None,
     }
 }
 
@@ -1320,6 +1322,8 @@ fn model_body_meshes(name: &str, body: &solidcraft_kernel::Body, color: Option<[
             triangles: triangles.into(),
             corner_normals: Default::default(),
             color: *color,
+            corner_uvs: Default::default(),
+            texture: None,
         });
     }
     Ok(out)

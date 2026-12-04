@@ -250,12 +250,14 @@ fn same_feature(a: &Feature, b: &Feature) -> bool {
                 a == b
                     && meshes.len() == other.len()
                     && meshes.iter().zip(other).all(|(a, b)| {
-                        let crate::MeshData { name, positions, triangles, corner_normals, color } = a;
+                        let crate::MeshData { name, positions, triangles, corner_normals, color, corner_uvs, texture } = a;
                         *name == b.name
                             && *color == b.color
                             && Arc::ptr_eq(positions, &b.positions)
                             && Arc::ptr_eq(triangles, &b.triangles)
                             && Arc::ptr_eq(corner_normals, &b.corner_normals)
+                            && Arc::ptr_eq(corner_uvs, &b.corner_uvs)
+                            && *texture == b.texture
                     })
             }
             (

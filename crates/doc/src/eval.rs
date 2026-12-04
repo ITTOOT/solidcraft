@@ -11887,7 +11887,15 @@ fn mesh_bodies(meshes: &[crate::MeshData]) -> Result<Vec<(String, Body)>> {
             .iter()
             .map(|c| [Vec3::new(c[0], c[1], c[2]), Vec3::new(c[3], c[4], c[5]), Vec3::new(c[6], c[7], c[8])])
             .collect();
-        let b = kernel::mesh_body_with_normals(&positions, &triangles, &normals).map_err(|e| DocError::Invalid(format!("mesh `{}`: {e}", m.name)))?;
+        // A textured mesh: coordinates for every corner (otherwise it is drawn untextured).
+        let texture = m.texture.as_ref().filter(|_| m.corner_uvs.len() == m.triangles.len().saturating_mul(2)).map(|t| t.image.clone());
+        let uvs: Vec<[[f32; 2]; 3]> = if texture.is_some() {
+            m.corner_uvs.as_chunks::<6>().0.iter().map(|c| [[c[0], c[1]], [c[2], c[3]], [c[4], c[5]]]).collect()
+        } else {
+            Vec::new()
+        };
+        let b = kernel::mesh_body_textured(&positions, &triangles, &normals, &uvs, texture)
+            .map_err(|e| DocError::Invalid(format!("mesh `{}`: {e}", m.name)))?;
         out.push((m.name.clone(), b.with_color(m.color)));
     }
     Ok(out)

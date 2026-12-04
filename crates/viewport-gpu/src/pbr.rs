@@ -92,7 +92,9 @@ fn vs_pbr_inst(
 
 // A built triangle vertex whose palette entry names its material (the product preview's blocks).
 @vertex
-fn vs_pbr_palette(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: u32) -> PbrOut {
+fn vs_pbr_palette(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) word: u32) -> PbrOut {
+    // The palette index, without a texture layer (`mesh_textures::LAYER_SHIFT`).
+    let c = word & 0xffffffu;
     let at = vec2<u32>(c & 2047u, (c >> 11u) * 2u);
     var o: PbrOut;
     o.pos = u.vp * vec4<f32>(p, 1.0);

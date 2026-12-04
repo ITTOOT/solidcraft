@@ -462,3 +462,91 @@ fn hostile_gltf_never_panics() {
         assert!(read(junk).is_err());
     }
 }
+
+/// A 2 x 2 RGBA PNG: red, green / blue, white.
+const PNG_2X2: [u8; 76] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0, 114, 182, 13, 36, 0, 0, 0, 19, 73, 68, 65,
+    84, 120, 156, 99, 248, 207, 192, 240, 31, 12, 25, 24, 254, 131, 1, 0, 73, 200, 9, 247, 20, 99, 50, 157, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+];
+
+/// A unit cube with texture coordinates (u = x, v = y) and a material whose base colour texture
+/// is `image` (a JSON image object, filled by `image_of` from the fixture), on texture set `set`.
+fn textured_cube(set: u32, image_of: impl FnOnce(&mut Fixture) -> Value) -> Vec<u8> {
+    let mut f = Fixture::default();
+    let (p, t) = cube(1.0);
+    let m = f.mesh("Crate", &[(&p, &t, Some(0))]);
+    let uv: Vec<u8> = p.iter().flat_map(|q| [q[0], q[1]]).flat_map(|v| v.to_le_bytes()).collect();
+    let view = f.view(&uv);
+    f.accessors.push(json!({"bufferView": view, "componentType": 5126, "count": p.len(), "type": "VEC2"}));
+    let uv_acc = f.accessors.len() - 1;
+    if let Some(prim) = f.meshes.get_mut(m).and_then(|mesh| mesh["primitives"].get_mut(0)) {
+        prim["attributes"][format!("TEXCOORD_{set}")] = json!(uv_acc);
+    }
+    f.materials.push(json!({"name": "Painted", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "baseColorTexture": {"index": 0, "texCoord": set}}}));
+    let image = image_of(&mut f);
+    let n = f.node(json!({"mesh": m}));
+    f.roots.push(n);
+    let mut j = f.json(None);
+    j["images"] = json!([image]);
+    j["textures"] = json!([{"source": 0}]);
+    glb_container(j.to_string().as_bytes(), &f.bin)
+}
+
+#[test]
+fn a_base_colour_texture_comes_in_with_its_texture_coordinates() {
+    let bytes = textured_cube(0, |f| {
+        let v = f.view(&PNG_2X2);
+        json!({"bufferView": v, "mimeType": "image/png"})
+    });
+    let g = read(&bytes).expect("textured cube reads");
+    let [mesh] = meshes(&g) else { panic!("one body") };
+    let texture = mesh.texture.as_ref().expect("the base colour texture is kept");
+    assert_eq!(mesh.corner_uvs.len(), mesh.triangles.len() * 2, "one u, v pair per triangle corner");
+    assert!(mesh.corner_uvs.iter().all(|v| (0.0..=1.0).contains(v)));
+    // a corner at x = 1, y = 0 has u = 1, v = 0
+    let corner = mesh
+        .triangles
+        .iter()
+        .position(|&i| mesh.positions[i as usize * 3] > 999.0 && mesh.positions[i as usize * 3 + 1] < 1.0)
+        .expect("such a corner");
+    assert_eq!([mesh.corner_uvs[corner * 2], mesh.corner_uvs[corner * 2 + 1]], [1.0, 0.0]);
+    let decoded = texture.decode().expect("decodes");
+    assert_eq!((decoded.info().width, decoded.info().height), (2, 2));
+    assert_eq!(decoded.rgba().get(0..4), Some([255u8, 0, 0, 255].as_slice()), "top left texel is red");
+    assert!(g.feature.warnings.iter().all(|w| !w.contains("texture")), "{:?}", g.feature.warnings);
+    // saved and read back, a design keeps both
+    let saved = serde_json::to_string(mesh).expect("saves");
+    let back: MeshData = serde_json::from_str(&saved).expect("reads back");
+    assert_eq!(&back, mesh);
+}
+
+#[test]
+fn texture_images_come_from_data_uris_and_files_beside_the_gltf() {
+    let encoded = solidcraft_doc::mesh_texture::encode_base64(&PNG_2X2);
+    let bytes = textured_cube(0, |_| json!({"uri": format!("data:image/png;base64,{encoded}")}));
+    assert!(meshes(&read(&bytes).expect("reads"))[0].texture.is_some(), "data URI image");
+    let bytes = textured_cube(0, |_| json!({"uri": "paint.png"}));
+    let mut files = |name: &str| if name == "paint.png" { Ok(PNG_2X2.to_vec()) } else { Err(format!("no file `{name}`")) };
+    let g = read_gltf(&bytes, "model.glb", &mut files).expect("reads");
+    assert!(meshes(&g)[0].texture.is_some(), "image file beside the glTF");
+}
+
+#[test]
+fn a_texture_that_cannot_be_used_leaves_the_body_untextured_with_a_warning() {
+    let bytes = textured_cube(0, |f| {
+        let v = f.view(b"this is not a PNG at all");
+        json!({"bufferView": v, "mimeType": "image/png"})
+    });
+    let g = read(&bytes).expect("still reads");
+    let [mesh] = meshes(&g) else { panic!("one body") };
+    assert!(mesh.texture.is_none() && mesh.corner_uvs.is_empty());
+    assert!(g.feature.warnings.iter().any(|w| w.contains("texture left out")), "{:?}", g.feature.warnings);
+    let bytes = textured_cube(1, |f| {
+        let v = f.view(&PNG_2X2);
+        json!({"bufferView": v, "mimeType": "image/png"})
+    });
+    let g = read(&bytes).expect("reads");
+    assert!(meshes(&g)[0].texture.is_none(), "only the first texture set is read");
+    assert!(g.feature.warnings.iter().any(|w| w.contains("texture coordinates 1")), "{:?}", g.feature.warnings);
+}

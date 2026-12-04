@@ -172,6 +172,8 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize) -> Canvas {
             // 1 / clip w per vertex, for perspective-correct interpolation of world positions (so
             // the section cuts along the plane, not a curve, in perspective views).
             let inv_w: Vec<f64> = m.positions.iter().map(|p| 1.0 / vp.apply(*p)[3].max(1e-9)).collect();
+            // A textured body: its image, sampled at the perspective-correct texture coordinate.
+            let texturing = if sm.textured() { sm.uvs.as_deref().zip(sm.texture.as_deref()) } else { None };
             for (ti, t) in m.triangles.iter().enumerate() {
                 let face = m.tri_face.get(ti).copied();
                 let base = sm.face_colors.iter().find(|(f, _)| Some(*f) == face).map_or(body, |(_, c)| c.f());
@@ -264,6 +266,16 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize) -> Canvas {
                                 c.put(x, y, cap_color(x, y, base, exit.map_or(0, |(_, k)| k), (tint, turned)), 1.0);
                                 continue;
                             }
+                            let base = match texturing {
+                                Some((uvs, image)) => {
+                                    let uv = t.map(|k| uvs.get(k as usize).copied().unwrap_or([0.0, 0.0]));
+                                    let u = uv[0][0] as f64 * p0 + uv[1][0] as f64 * p1 + uv[2][0] as f64 * p2;
+                                    let v = uv[0][1] as f64 * p0 + uv[1][1] as f64 * p1 + uv[2][1] as f64 * p2;
+                                    let texel = image.sample(u as f32, v as f32);
+                                    [base[0] * f64::from(texel[0]), base[1] * f64::from(texel[1]), base[2] * f64::from(texel[2])]
+                                }
+                                None => base,
+                            };
                             let mut col = shade(n, view_dir, base);
                             let ndv = n.dot(view_dir).abs();
                             if curved && ndv < 0.14 {
@@ -573,6 +585,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_textured_body_shows_its_image() {
+        // A 2 x 2 image: red, green on the top row, blue, white below; the panel's top left corner at v = 0.
+        let image = crate::SceneTexture {
+            width: 2,
+            height: 2,
+            rgba: vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255].into(),
+            key: 1,
+        };
+        let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        let body =
+            SceneMesh { uvs: Some(Arc::new(uvs)), texture: Some(Arc::new(image)), ..SceneMesh::solid(Arc::new(panel(0.0)), Rgb(255, 255, 255)) };
+        assert!(body.textured());
+        let scene = Scene { meshes: vec![body], radius: 20.0, ..Default::default() };
+        let mut cam = Camera { distance: 50.0, ..Default::default() };
+        cam.set_view(StandardView::Front);
+        let c = render(&scene, &cam, 96, 96);
+        // The panel's pixels: those unlike the background at the start of their row (a gradient).
+        let px = |x: usize, y: usize| {
+            let i = (y * 96 + x) * 4;
+            [i32::from(c.rgba[i]), i32::from(c.rgba[i + 1]), i32::from(c.rgba[i + 2])]
+        };
+        let (mut lo, mut hi) = ([96usize, 96], [0usize, 0]);
+        for y in 0..96 {
+            for x in 0..96 {
+                if px(x, y).iter().zip(px(0, y)).any(|(a, b)| (a - b).abs() > 6) {
+                    lo = [lo[0].min(x), lo[1].min(y)];
+                    hi = [hi[0].max(x), hi[1].max(y)];
+                }
+            }
+        }
+        assert!(hi[0] > lo[0] + 20 && hi[1] > lo[1] + 20, "the panel shows: {lo:?} to {hi:?}");
+        let at = |fx: f64, fy: f64| px(lo[0] + ((hi[0] - lo[0]) as f64 * fx) as usize, lo[1] + ((hi[1] - lo[1]) as f64 * fy) as usize);
+        let (tl, tr, bl, br) = (at(0.25, 0.25), at(0.75, 0.25), at(0.25, 0.75), at(0.75, 0.75));
+        assert!(tl[0] > tl[1] + 60 && tl[0] > tl[2] + 60, "top left red: {tl:?}");
+        assert!(tr[1] > tr[0] + 60 && tr[1] > tr[2] + 60, "top right green: {tr:?}");
+        assert!(bl[2] > bl[0] + 60 && bl[2] > bl[1] + 60, "bottom left blue: {bl:?}");
+        assert!(br[0] > 120 && br[1] > 120 && br[2] > 120, "bottom right white: {br:?}");
+        // without its coordinates the body is drawn in its colour
+        let plain = SceneMesh { texture: scene.meshes[0].texture.clone(), ..SceneMesh::solid(Arc::new(panel(0.0)), Rgb(255, 255, 255)) };
+        assert!(!plain.textured());
+    }
+
     /// A front panel over a back one, with a line between them, seen from the front.
     fn two_panels(front_opacity: f32) -> (Scene, Camera) {
         let glass = SceneMesh {
@@ -583,6 +638,8 @@ mod tests {
             closed: true,
             hatch: Default::default(),
             values: None,
+            uvs: None,
+            texture: None,
         };
         let scene = Scene {
             meshes: vec![SceneMesh::solid(Arc::new(panel(5.0)), Rgb(0, 255, 0)), glass],

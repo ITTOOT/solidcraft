@@ -4155,6 +4155,8 @@ fn convert_mesh_asks_for_the_body_and_converts_the_selected_one() {
                 triangles: mesh.triangles.iter().flatten().copied().collect(),
                 color: None,
                 corner_normals: Default::default(),
+                corner_uvs: Default::default(),
+                texture: None,
             }],
         },
         Some("Imported mesh"),

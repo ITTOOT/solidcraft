@@ -899,6 +899,8 @@ fn evaluated_mesh_transfer_refuses_an_oversized_input_without_truncation() {
                 triangles: (0..2731).flat_map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
                 color: None,
                 corner_normals: Default::default(),
+                corner_uvs: Default::default(),
+                texture: None,
             }],
         },
         Some("Budget mesh"),

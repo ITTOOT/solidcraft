@@ -26,6 +26,6 @@ pub use camera::{Camera, CameraAnim, Mat4, Quat, StandardView, UpAxis, ViewAngle
 pub use pick::{DrawnPoint, nearest_drawn_point};
 pub use raster::{Canvas, render, render_png, render_transparent, shade, unblend};
 pub use scene::{
-    MAX_SECTION_PLANES, MIN_ALPHA, Rgb, SECTION_CAP, SECTION_HATCH, SECTION_HATCH_ANGLES, SEE_THROUGH, Scene, SceneLine, SceneMesh, png,
-    section_hatch, section_hatch_line, section_hatch_of, section_plane_frame,
+    MAX_SECTION_PLANES, MIN_ALPHA, Rgb, SECTION_CAP, SECTION_HATCH, SECTION_HATCH_ANGLES, SEE_THROUGH, Scene, SceneLine, SceneMesh, SceneTexture,
+    png, section_hatch, section_hatch_line, section_hatch_of, section_plane_frame,
 };
