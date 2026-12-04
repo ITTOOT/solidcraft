@@ -143,7 +143,7 @@ fn main() -> Result<(), String> {
         let dt = now.duration_since(last).as_secs_f64().min(0.5);
         last = now;
         n += 1;
-        // the axes every time; the jobs and the stand every third time (they change slowly, and each read takes a while)
+        // the axes every time; the jobs and the stand every second time (they change slowly, and each read takes a while)
         let Ok(vals) = plc.read(&pos) else {
             std::thread::sleep(Duration::from_millis(200));
             continue;
@@ -159,7 +159,7 @@ fn main() -> Result<(), String> {
                 *e = (e.0.min(jv), e.1.max(jv));
             }
         }
-        if let (true, Some(h), Ok(lv)) = (n % 3 == 1, handover, if n % 3 == 1 { plc.read(&line_keys) } else { Ok(Vec::new()) }) {
+        if let (true, Some(h), Ok(lv)) = (n % 2 == 1, handover, if n % 2 == 1 { plc.read(&line_keys) } else { Ok(Vec::new()) }) {
             let ln = |i: usize| lv.get(i).cloned().flatten().as_ref().and_then(number);
             let stand_job = ln(33).map(|v| v as i64).unwrap_or(-1);
             if ln(32).is_some_and(|v| v > 0.5) {
@@ -177,6 +177,10 @@ fn main() -> Result<(), String> {
                 }
                 // a jig changes transporter: carried by one, now by another; it must have stood on the hand-over stand in between
                 if transport >= 0 {
+                    // the new transporter's pick starts from the station the jig stands in: the hand-over stand
+                    if js.carrier.is_some_and(|c| c != transport) && station == h {
+                        js.on_stand = true;
+                    }
                     if let Some(c) = js.carrier.filter(|c| *c != transport) {
                         let at = if js.on_stand { "the hand-over stand" } else { "NOT seen on the stand" };
                         handovers.push(format!("t {:.1}: job {jr} from transport {c} to {transport} by way of {at}", start.elapsed().as_secs_f64()));
