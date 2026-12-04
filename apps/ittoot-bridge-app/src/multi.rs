@@ -86,9 +86,21 @@ impl App {
         if kind == ModelKind::Scratch {
             return Ok(ModelPlan::default());
         }
-        let mut plan = model::plan(&self.inference, &stations, &self.roles).ok_or("the data gives no X and Y lengths to build a model from")?;
+        // a line of several transporters (the PLC's data has a row per transporter naming its axis rows) drives each on the design;
+        // the data of one gantry is read as before
+        let carriers = ittoot_bridge::infer::carriers(&self.records);
+        let mut plan = match model::plan(&self.inference, &stations, &self.roles) {
+            Some(p) => p,
+            None if kind == ModelKind::Design && !carriers.is_empty() => ModelPlan::default(),
+            None => return Err("the data gives no X and Y lengths to build a model from".into()),
+        };
         if let (ModelKind::Design, Some((d, s))) = (kind, design) {
-            plan = ittoot_bridge::designmodel::from_design(&plan, d, s.clone(), &stations).map_err(|e| format!("The design could not be used: {e}"))?;
+            plan = if carriers.is_empty() {
+                ittoot_bridge::designmodel::from_design(&plan, d, s.clone(), &stations)
+            } else {
+                ittoot_bridge::designmodel::from_design_carriers(&plan, d, s.clone(), &stations, &carriers)
+            }
+            .map_err(|e| format!("The design could not be used: {e}"))?;
         }
         let keys: Vec<&str> = self.all_keys.iter().map(String::as_str).collect();
         devices::add_devices(&mut plan, &sensor_points(&self.records), &stations, &keys);

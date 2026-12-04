@@ -570,6 +570,74 @@ pub struct World {
     jig_m: [f64; 3],
     /// Pairs of solids (a tank's, another's) that already overlap at rest: equipment fixed to a tank, which a tilt carries along.
     rest_pairs: std::collections::HashSet<(usize, usize)>,
+    /// Which hook of the design this world swings and the joints that carry it.
+    pub hook: HookAxes,
+    /// The carrier's own bodies at joint values 0 (the bridge moves with X; the trolley, `true` here, with X and Y): solid to the other
+    /// transporters on the rail, so two bridges cannot run through each other.
+    pub carriers: Vec<(String, Aabb, bool)>,
+    /// The other transporters as they are now (their loads, bridges and trolleys): solid to this one. Set before each step by whoever steps
+    /// the transporters together (`step_together`, the runner).
+    pub movers: Vec<Mover>,
+    /// The tanks are shared with another transporter's world that settles them on their mounts: this world only tilts them by its own hits.
+    pub tanks_passive: bool,
+}
+
+/// A body of another transporter, where it is now.
+#[derive(Clone, Debug)]
+pub struct Mover {
+    pub name: String,
+    pub obb: Obb,
+}
+
+/// A hook of the design and the joints that carry it: X (the bridge along the rail), Y (the trolley across) and Z (the hoist).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HookAxes {
+    pub hook: String,
+    pub x: String,
+    pub y: String,
+    pub z: String,
+}
+
+/// Every hook of the design with its joints, in the design's order. A hook is a moving part named "... hook"; its joints are found by
+/// following the joints from the hook up to the rail: the first sliding joint is the hoist (Z), the next the trolley (Y), the next the
+/// bridge (X); the swing joints between them (revolute) are passed over. A design of one transporter names them Gantry X, Gantry Y and
+/// Hoist Z; one of several, Transporter A X ... Transporter B Z. Nothing here depends on the names but the word "hook".
+pub fn hook_axes(design: &Json) -> Vec<HookAxes> {
+    let (Some(parts), Some(joints)) = (design["geometry"]["parts"].as_array(), design["geometry"]["joints"].as_array()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for p in parts {
+        let Some(hook) = p["name"].as_str() else { continue };
+        if p["grounded"] != false || !hook.ends_with(" hook") {
+            continue;
+        }
+        let mut sliding: Vec<String> = Vec::new();
+        let mut child = hook.to_string();
+        for _ in 0..12 {
+            let Some(j) = joints.iter().find(|j| j["b"].as_str() == Some(child.as_str())) else { break };
+            if j["type"].as_str().unwrap_or("slider") != "revolute" {
+                sliding.push(j["name"].as_str().unwrap_or_default().to_string());
+            }
+            match j["a"].as_str() {
+                Some(a) if !a.is_empty() => child = a.to_string(),
+                _ => break,
+            }
+            if sliding.len() == 3 {
+                break;
+            }
+        }
+        if let [z, y, x] = sliding.as_slice() {
+            out.push(HookAxes { hook: hook.to_string(), x: x.clone(), y: y.clone(), z: z.clone() });
+        }
+    }
+    if out.is_empty() {
+        // a design whose joints do not name their parts: the first joints ending in X, Y and Z and the first hook, as before
+        let find = |letter: char| joints.iter().find_map(|j| j["name"].as_str().filter(|n| n.ends_with(&format!(" {letter}"))).map(str::to_string));
+        let hook = parts.iter().find_map(|p| p["name"].as_str().filter(|n| p["grounded"] == false && n.ends_with(" hook")).map(str::to_string));
+        if let (Some(x), Some(y), Some(z), Some(hook)) = (find('X'), find('Y'), find('Z'), hook) {
+            out.push(HookAxes { hook, x, y, z });
+        }
+    }
+    out
 }
 
 fn num(v: &Json) -> f64 {
@@ -616,13 +684,31 @@ impl World {
     /// Build the world from a design agent's `design.json`. The bodies of the hook part swing; the bodies the settings name are
     /// solid; each tank is a tank part with its liquid depth, and rocks when the design gave it mounts (joints "<tank> Rock Rx/Ry").
     pub fn from_design(design: &Json, s: &Physics) -> Result<World, String> {
+        World::from_design_hook(design, s, 0)
+    }
+
+    /// The world of the design's hook number `index` (see `hook_axes`): that hook swings; the other transporters are `movers`, set before each step.
+    pub fn from_design_hook(design: &Json, s: &Physics, index: usize) -> Result<World, String> {
         let parts = design["geometry"]["parts"].as_array().ok_or("the design has no geometry")?;
         let joints = design["geometry"]["joints"].as_array().ok_or("the design has no joints")?;
-        let find = |letter: char| joints.iter().find(|j| j["name"].as_str().is_some_and(|n| n.ends_with(&format!(" {letter}"))));
-        let (jx, jy, jz) = (find('X').ok_or("no X joint")?, find('Y').ok_or("no Y joint")?, find('Z').ok_or("no hoist joint")?);
-        let hook = parts.iter().find(|p| p["grounded"] == false && p["name"].as_str().is_some_and(|n| n.ends_with(" hook"))).ok_or("the design has no hook part")?;
+        let hooks = hook_axes(design);
+        let axes_of = hooks.get(index).cloned().ok_or(if hooks.is_empty() { "the design has no hook part".to_string() } else { format!("the design has {} hooks, not {}", hooks.len(), index + 1) })?;
+        let named = |n: &str| joints.iter().find(|j| j["name"].as_str() == Some(n));
+        let (jx, jy, jz) = (named(&axes_of.x).ok_or("no X joint")?, named(&axes_of.y).ok_or("no Y joint")?, named(&axes_of.z).ok_or("no hoist joint")?);
+        let hook = parts.iter().find(|p| p["name"].as_str() == Some(axes_of.hook.as_str())).ok_or("the design has no hook part")?;
         let bodies: Vec<Aabb> = hook["bodies"].as_array().map(|a| a.iter().filter_map(box_of).collect()).unwrap_or_default();
         let jig_b = hook["bodies"].as_array().and_then(|a| a.iter().find(|b| b["name"].as_str().is_some_and(|n| n.ends_with(" jig")))).and_then(box_of).ok_or("the design has no jig")?;
+        // the carrier: the part the X joint moves (the bridge) and the part the Y joint moves (the trolley)
+        let mut carriers: Vec<(String, Aabb, bool)> = Vec::new();
+        for (j, with_y) in [(jx, false), (jy, true)] {
+            if let Some(p) = j["b"].as_str().and_then(|b| parts.iter().find(|p| p["name"].as_str() == Some(b))) {
+                for b in p["bodies"].as_array().into_iter().flatten() {
+                    if let (Some(n), Some(bx)) = (b["name"].as_str(), box_of(b)) {
+                        carriers.push((n.to_string(), bx, with_y));
+                    }
+                }
+            }
+        }
         let pivot = arr3(&jz["origin"]);
         let dirs = [arr3(&jx["axis"]), arr3(&jy["axis"]), arr3(&jz["axis"])];
         let axes = [AxisDir { dir: dirs[0] }, AxisDir { dir: dirs[1] }, AxisDir { dir: dirs[2] }];
@@ -703,7 +789,7 @@ impl World {
                 p.load_mass = kg;
             }
         }
-        let mut world = World { s: p, rig: Rig { pivot, bodies, jig: jig_b, axes, limits }, solids, liquids, tanks, st: State::default(), jig_m, rest_pairs: Default::default() };
+        let mut world = World { s: p, rig: Rig { pivot, bodies, jig: jig_b, axes, limits }, solids, liquids, tanks, st: State::default(), jig_m, rest_pairs: Default::default(), hook: axes_of, carriers, movers: Vec::new(), tanks_passive: false };
         world.rest_pairs = world.overlapping_at_rest();
         Ok(world)
     }
@@ -805,6 +891,49 @@ impl World {
                     let (ab, as_) = (aabb_of(b), aabb_of(&so));
                     let point = [0, 1, 2].map(|k| 0.5 * (ab.min[k].max(as_.min[k]) + ab.max[k].min(as_.max[k])));
                     return Some(Hit { name: s.name.clone(), tank: s.tank, depth, normal, point });
+                }
+            }
+        }
+        // the other transporters: their loads and carriers are solid to this load and to this carrier
+        if !self.movers.is_empty() {
+            let own: Vec<Obb> = boxes.into_iter().chain(self.carriers.iter().map(|(_, b, y)| self.carrier_obb(b, *y, c))).collect();
+            for mv in &self.movers {
+                for b in &own {
+                    if let Some((depth, normal)) = b.overlap(&mv.obb, m) {
+                        let (ab, as_) = (aabb_of(b), aabb_of(&mv.obb));
+                        let point = [0, 1, 2].map(|k| 0.5 * (ab.min[k].max(as_.min[k]) + ab.max[k].min(as_.max[k])));
+                        return Some(Hit { name: mv.name.clone(), tank: None, depth, normal, point });
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// A body of the carrier with the axes at `c`: the bridge moves with X, the trolley with X and Y; the hoist moves neither.
+    fn carrier_obb(&self, b: &Aabb, with_y: bool, c: [f64; 3]) -> Obb {
+        let mut o = obb_of(b);
+        for r in 0..3 {
+            o.c[r] += self.rig.axes[0].dir[r] * c[0] + if with_y { self.rig.axes[1].dir[r] * c[1] } else { 0.0 };
+        }
+        o
+    }
+
+    /// This transporter as it is now, as solids for the others: the load as it swings, the bridge and the trolley.
+    pub fn mover_boxes(&self) -> Vec<Mover> {
+        let (c, phi) = (self.st.carrier, self.st.phi);
+        let mut out: Vec<Mover> = self.rig.bodies.iter().enumerate().map(|(i, b)| Mover { name: format!("{} body {}", self.hook.hook, i + 1), obb: self.load_obb(b, c, phi) }).collect();
+        out.extend(self.carriers.iter().map(|(n, b, y)| Mover { name: n.clone(), obb: self.carrier_obb(b, *y, c) }));
+        out
+    }
+
+    /// Whether any body of this transporter (load or carrier) lies inside another transporter's, deeper than `tol` mm.
+    pub fn inside_a_mover(&self, tol: f64) -> Option<(String, f64)> {
+        let own: Vec<Obb> = self.mover_boxes().into_iter().map(|m| m.obb).collect();
+        for mv in &self.movers {
+            for b in &own {
+                if let Some((d, _)) = b.overlap(&mv.obb, 0.0).filter(|(d, _)| *d > tol) {
+                    return Some((mv.name.clone(), d));
                 }
             }
         }
@@ -1182,7 +1311,7 @@ impl World {
             }
             // the tanks settle on their mounts (and move toward the load while it is pressed against them)
             let tilt_before: Vec<[f64; 2]> = self.tanks.iter().map(|t| t.theta).collect();
-            if self.s.rock && !self.tanks.is_empty() {
+            if self.s.rock && !self.tanks.is_empty() && !self.tanks_passive {
                 self.rock(h, &torque);
                 self.limit_tilt(&tilt_before);
             }
@@ -1240,6 +1369,34 @@ impl World {
         out.period_s = 2.0 * std::f64::consts::PI * (out.rope_m / g).sqrt();
         out
     }
+}
+
+/// Step several transporters of one rail together, each with its own commanded axes (`None`: not driven, it stands where it is): before each one moves, the others are set as its
+/// movers where they are now, so a bridge, a trolley or a load never passes through another transporter's. The first is stepped first;
+/// the next then meets it where it has got to.
+pub fn step_together(worlds: &mut [World], dt: f64, cmds: &[Option<[f64; 3]>]) -> Vec<Option<Outputs>> {
+    let mut out = Vec::with_capacity(worlds.len());
+    // the tanks are one set: the first world settles them on their mounts, every world tilts them by its own hits, and each starts from
+    // the tilt the one before left
+    for (i, w) in worlds.iter_mut().enumerate() {
+        w.tanks_passive = i > 0;
+    }
+    for i in 0..worlds.len() {
+        let others: Vec<Mover> = worlds.iter().enumerate().filter(|(k, _)| *k != i).flat_map(|(_, w)| w.mover_boxes()).collect();
+        if i > 0 {
+            let tanks = worlds[i - 1].tanks.clone();
+            worlds[i].tanks = tanks;
+        }
+        let w = &mut worlds[i];
+        w.movers = others;
+        // a transporter the PLC does not drive stands where it is, solid to the others
+        out.push(cmds.get(i).copied().flatten().map(|c| w.step(dt, c)));
+    }
+    if worlds.len() > 1 {
+        let tanks = worlds[worlds.len() - 1].tanks.clone();
+        worlds[0].tanks = tanks;
+    }
+    out
 }
 
 #[cfg(test)]

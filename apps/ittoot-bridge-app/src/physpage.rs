@@ -101,7 +101,14 @@ impl App {
         self.phys.last = Some(now);
         let commanded: std::collections::BTreeMap<String, f64> =
             cmds.iter().filter_map(|c| Some((c["params"]["joint"].as_str()?.to_string(), c["params"]["value"].as_f64()?))).collect();
+        // the first transporter the plan drives, by its hook's joints in the design (a transporter with no Y axis in the PLC keeps its trolley
+        // where the design has it); the design's other transporters are stepped with it by the runner
+        let hooks = ittoot_bridge::physics::hook_axes(&design);
         let axes = self.plan.as_ref().and_then(|plan| {
+            let first_x = plan.joints.iter().find(|j| j.letter == 'X').map(|j| j.name.clone())?;
+            if let Some(h) = hooks.iter().find(|h| h.x == first_x) {
+                return Some([h.x.clone(), h.y.clone(), h.z.clone()]);
+            }
             let find = |letter: char| plan.joints.iter().find(|j| j.letter == letter).map(|j| j.name.clone());
             Some([find('X')?, find('Y')?, find('Z')?])
         });
@@ -140,7 +147,9 @@ impl App {
             self.phys.eng.prepared = Some(stamp);
         }
         if let Some(ax) = &axes {
-            cmds.retain(|c| !ax.iter().any(|a| c["params"]["joint"] == a.as_str()));
+            // the engine drives every transporter's axes itself
+            let all: Vec<String> = ittoot_bridge::physics::hook_axes(design).into_iter().flat_map(|h| [h.x, h.y, h.z]).chain(ax.iter().cloned()).collect();
+            cmds.retain(|c| !all.iter().any(|a| c["params"]["joint"] == a.as_str()));
         }
         let id = self.settings.models.get(self.active_model_index()).map(|m| m.id.clone()).unwrap_or_default();
         let settings_json = serde_json::to_value(&self.settings.physics).unwrap_or(Value::Null);

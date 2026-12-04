@@ -540,3 +540,100 @@ fn the_jig_cannot_pass_through_equipment_that_is_not_a_tank() {
     assert!(out.blocked[0], "{out:?}");
     assert!(out.contact.as_deref().is_some_and(|c| c.contains("Pipe")), "{:?}", out.contact);
 }
+
+/// Two transporters on one rail, as the design agent draws a plating line of two: A runs east from x 0, B west from x 6000, each with a
+/// bridge, a trolley, swing pins and a hook carrying an 800 mm jig; one tank between them.
+pub(crate) fn two_transporters() -> Json {
+    let mut parts = vec![json!({"name": "Rail", "grounded": true, "bodies": [{"name": "Rail south", "kind": "box", "corner": [-600, -1200, 3500], "size": [7200, 250, 300]}]})];
+    let mut joints = Vec::new();
+    for (id, x0, dir) in [("A", 0.0, 1.0), ("B", 6000.0, -1.0)] {
+        let nm = format!("Transporter {id}");
+        parts.push(json!({"name": format!("{nm} bridge"), "grounded": false, "bodies": [{"name": format!("{nm} bridge beam"), "kind": "box", "corner": [x0 - 150.0, -1200, 3300], "size": [300, 2400, 200]}]}));
+        parts.push(json!({"name": format!("{nm} trolley"), "grounded": false, "bodies": [{"name": format!("{nm} trolley body"), "kind": "box", "corner": [x0 - 200.0, -200, 3100], "size": [400, 400, 200]}]}));
+        parts.push(json!({"name": format!("{nm} swing pin X"), "grounded": false, "bodies": [{"name": format!("{nm} swing pin X body"), "kind": "box", "corner": [x0 - 70.0, -12, 3088], "size": [140, 24, 24]}]}));
+        parts.push(json!({"name": format!("{nm} swing pin Y"), "grounded": false, "bodies": [{"name": format!("{nm} swing pin Y body"), "kind": "box", "corner": [x0 - 12.0, -70, 3088], "size": [24, 140, 24]}]}));
+        parts.push(json!({"name": format!("{nm} hook"), "grounded": false, "bodies": [
+            {"name": format!("{nm} hook body"), "kind": "box", "corner": [x0 - 50.0, -50, 2800], "size": [100, 100, 300]},
+            {"name": format!("{nm} jig"), "kind": "box", "corner": [x0 - 400.0, -100, 1450], "size": [800, 200, 1200]},
+            {"name": format!("{nm} hanger"), "kind": "box", "corner": [x0 - 20.0, -20, 2650], "size": [40, 40, 150]},
+        ]}));
+        joints.push(json!({"name": format!("{nm} X"), "a": "Rail", "b": format!("{nm} bridge"), "origin": [x0, 0, 3500], "axis": [dir, 0, 0], "limits": [0, 6000]}));
+        joints.push(json!({"name": format!("{nm} Y"), "a": format!("{nm} bridge"), "b": format!("{nm} trolley"), "origin": [x0, 0, 3300], "axis": [0, 1, 0], "limits": [0, 400]}));
+        joints.push(json!({"name": format!("{nm} Sway Rx"), "type": "revolute", "a": format!("{nm} trolley"), "b": format!("{nm} swing pin X"), "origin": [x0, 0, 3100], "axis": [1, 0, 0], "limits": [-45, 45]}));
+        joints.push(json!({"name": format!("{nm} Sway Ry"), "type": "revolute", "a": format!("{nm} swing pin X"), "b": format!("{nm} swing pin Y"), "origin": [x0, 0, 3100], "axis": [0, 1, 0], "limits": [-45, 45]}));
+        joints.push(json!({"name": format!("{nm} Z"), "a": format!("{nm} swing pin Y"), "b": format!("{nm} hook"), "origin": [x0, 0, 3100], "axis": [0, 0, -1], "limits": [0, 1220]}));
+    }
+    let d = design();
+    for t in d["geometry"]["parts"].as_array().into_iter().flatten().filter(|p| p["name"] == "Tank T2") {
+        parts.push(t.clone());
+    }
+    json!({"spec": d["spec"].clone(), "geometry": {"parts": parts, "joints": joints}})
+}
+
+#[test]
+fn the_hooks_of_a_design_and_their_joints_are_found_from_the_joints_not_the_names() {
+    let one = hook_axes(&design());
+    assert_eq!(one, vec![HookAxes { hook: "Gantry hook".into(), x: "Gantry X".into(), y: "Gantry Y".into(), z: "Hoist Z".into() }]);
+    let two = hook_axes(&two_transporters());
+    assert_eq!(two.len(), 2);
+    assert_eq!((two[1].hook.as_str(), two[1].x.as_str(), two[1].y.as_str(), two[1].z.as_str()), ("Transporter B hook", "Transporter B X", "Transporter B Y", "Transporter B Z"), "the swing joints between are passed over");
+    let wb = World::from_design_hook(&two_transporters(), &Physics::default(), 1).expect("hook B");
+    assert_eq!(wb.rig.axes[0].dir, [-1.0, 0.0, 0.0], "B runs west");
+    assert_eq!(wb.carriers.len(), 2, "its bridge and its trolley");
+    assert!(World::from_design_hook(&two_transporters(), &Physics::default(), 2).is_err());
+}
+
+#[test]
+fn two_transporters_driven_into_each_other_stop_where_they_meet_and_never_pass_through() {
+    let d = two_transporters();
+    let s = Physics::default();
+    let mut ws = vec![World::from_design_hook(&d, &s, 0).unwrap(), World::from_design_hook(&d, &s, 1).unwrap()];
+    // A goes to x 3000 and stands; B is driven west through it to x 1000 (joint 5000), with both loads carried high
+    let mut t: f64 = 0.0;
+    let mut worst: f64 = 0.0;
+    let mut blocked_b = false;
+    while t < 30.0 {
+        let a = (t * 400.0).min(3000.0);
+        let b = (t * 200.0).min(5000.0);
+        let out = step_together(&mut ws, 0.05, &[Some([a, 0.0, 0.0]), Some([b, 0.0, 0.0])]);
+        blocked_b |= out[1].as_ref().is_some_and(|o| o.blocked[0]);
+        for w in &ws {
+            if let Some((_, d)) = w.inside_a_mover(0.0) {
+                worst = worst.max(d);
+            }
+        }
+        t += 0.05;
+    }
+    assert!(worst < 0.01, "a transporter went into the other by {worst} mm");
+    assert!(blocked_b, "B was stopped by A");
+    let (xa, xb) = (ws[0].st.carrier[0], 6000.0 - ws[1].st.carrier[0]);
+    assert!((xa - 3000.0).abs() < 1.0, "A got where it was sent ({xa})");
+    // the jigs are the widest part of each (800 mm): B stops about a jig's width from A (the swinging jigs tilt, so their edges meet a
+    // little nearer or further than upright ones would); that they never overlapped is checked above
+    assert!((xb - xa - 800.0).abs() < 60.0, "B stopped against A: {xa} / {xb}");
+    // B backed off goes free again
+    for _ in 0..100 {
+        step_together(&mut ws, 0.05, &[Some([3000.0, 0.0, 0.0]), Some([1000.0, 0.0, 0.0])]);
+    }
+    assert!((ws[1].st.carrier[0] - 1000.0).abs() < 1.0);
+}
+
+#[test]
+fn a_lowered_load_at_the_hand_over_is_solid_to_the_other_transporters_load_and_bridge() {
+    // A has set its jig down low at x 3000; B comes in with its own jig low too: it stops at A's jig, the hoist of A is not disturbed
+    let d = two_transporters();
+    let s = Physics { sway: false, ..Physics::default() };
+    let mut ws = vec![World::from_design_hook(&d, &s, 0).unwrap(), World::from_design_hook(&d, &s, 1).unwrap()];
+    for _ in 0..200 {
+        step_together(&mut ws, 0.05, &[Some([3000.0, 0.0, 0.0]), None]);
+    }
+    let mut t: f64 = 0.0;
+    while t < 25.0 {
+        let b = (t * 300.0).min(4000.0);
+        step_together(&mut ws, 0.05, &[Some([3000.0, 0.0, 0.0]), Some([b, 0.0, 100.0])]);
+        assert!(ws.iter().all(|w| w.inside_a_mover(0.01).is_none()), "overlap at t {t}");
+        t += 0.05;
+    }
+    assert!((ws[0].st.carrier[0] - 3000.0).abs() < 1e-6, "A was not moved by B");
+    assert!(6000.0 - ws[1].st.carrier[0] >= 3800.0 - 0.01, "B's jig stands off A's");
+}

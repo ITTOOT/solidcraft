@@ -7,7 +7,8 @@
 //! them is interpolated. Height maps the PLC's "up" height to the design's carry height and the deepest dip to the
 //! hoist stroke. Nothing here invents a position: with no stations a plain scale is used and the plan says so.
 
-use crate::infer::StationPoint;
+use crate::infer::{CarrierAxes, StationPoint};
+use crate::physics::{hook_axes, HookAxes};
 use crate::model::{Body, JointPlan, MeshBody, ModelPlan, Part, PartMesh};
 use serde_json::Value as Json;
 
@@ -36,8 +37,25 @@ fn body_of(b: &Json) -> Option<Body> {
 }
 
 /// The plan for the PLC's machine on the design's model. `base` is the plan made from the PLC's data (it names the
-/// axes and gives their PLC travel); `design` is the agent's design.json; `script` its model-script.json.
+/// axes and gives their PLC travel); `design` is the agent's design.json; `script` its model-script.json. The PLC's
+/// one transporter drives the design's first.
 pub fn from_design(base: &ModelPlan, design: &Json, script: Vec<Json>, stations: &[StationPoint]) -> Result<ModelPlan, String> {
+    let axis_of = |letter: char| base.joints.iter().find(|j| j.letter == letter).map(|j| j.axis_index);
+    let one = CarrierAxes { name: String::new(), axes: [axis_of('X'), axis_of('Y'), axis_of('Z')] };
+    from_design_carriers(base, design, script, stations, &[one])
+}
+
+/// The design's hook that a PLC transporter drives: the one of the same name ("Transporter B" drives "Transporter B hook"), else
+/// the one in the same place in the order.
+fn hook_for<'a>(hooks: &'a [HookAxes], carriers: &[CarrierAxes], i: usize) -> Option<&'a HookAxes> {
+    let name = carriers.get(i)?.name.trim().to_lowercase();
+    let by_name = (!name.is_empty()).then(|| hooks.iter().find(|h| h.hook.strip_suffix(" hook").is_some_and(|p| p.trim().to_lowercase() == name))).flatten();
+    by_name.or_else(|| hooks.get(i))
+}
+
+/// The plan with every transporter of the PLC driving its own transporter of the design: `carriers` are the PLC's transporters
+/// with their axis rows (`infer::carriers`). Each PLC axis row becomes the joint of its transporter's hook for its letter.
+pub fn from_design_carriers(base: &ModelPlan, design: &Json, script: Vec<Json>, stations: &[StationPoint], carriers: &[CarrierAxes]) -> Result<ModelPlan, String> {
     let parts_j = design["geometry"]["parts"].as_array().ok_or("the design has no geometry")?;
     let joints_j = design["geometry"]["joints"].as_array().ok_or("the design has no joints")?;
     let mut parts: Vec<Part> = Vec::new();
@@ -47,38 +65,63 @@ pub fn from_design(base: &ModelPlan, design: &Json, script: Vec<Json>, stations:
             parts.push(Part { name: name.to_string(), bodies, grounded: p["grounded"].as_bool().unwrap_or(true) });
         }
     }
+    let hooks = hook_axes(design);
     let mut notes = vec![format!("Model from the design agent: {} (rail, tanks, pipes, trays, panels). The PLC's axes drive its joints.", design["meta"]["name"].as_str().unwrap_or("design"))];
+    if carriers.len() > 1 || hooks.len() > 1 {
+        notes.push(format!("{} transporters in the PLC's data, {} hooks in the design.", carriers.len(), hooks.len()));
+    }
+    // the PLC's travel of a letter: the base plan's, else what the stations span
+    let span = |letter: char, k: usize| -> (f64, f64) {
+        if let Some(b) = base.joints.iter().find(|j| j.letter == letter && carriers.get(k).is_some_and(|c| c.axes[letter_index(letter)] == Some(j.axis_index))) {
+            return b.limits;
+        }
+        let vals: Vec<f64> = match letter {
+            'X' => stations.iter().map(|s| s.x).collect(),
+            'Y' => stations.iter().filter_map(|s| s.y).collect(),
+            _ => stations.iter().flat_map(|s| [s.z_up, s.z_down]).flatten().collect(),
+        };
+        (vals.iter().copied().fold(f64::MAX, f64::min).min(0.0), vals.iter().copied().fold(0.0, f64::max))
+    };
     let mut joints: Vec<JointPlan> = Vec::new();
-    for letter in ['X', 'Y', 'Z'] {
-        let Some(b) = base.joints.iter().find(|j| j.letter == letter) else { continue };
-        // the design's joint for this letter: the first transporter's (a design of one transporter names them Gantry X, Gantry Y, Hoist Z)
-        let Some(j) = joints_j.iter().find(|j| j["name"].as_str().is_some_and(|n| n.ends_with(&format!(" {letter}")))) else { continue };
-        let lim = (f(&j["limits"][0]), f(&j["limits"][1]));
-        joints.push(JointPlan {
-            name: j["name"].as_str().unwrap_or_default().to_string(),
-            letter,
-            axis_index: b.axis_index,
-            a: j["a"].as_str().unwrap_or_default().to_string(),
-            b: j["b"].as_str().unwrap_or_default().to_string(),
-            origin: arr3(&j["origin"]),
-            axis: arr3(&j["axis"]),
-            limits: b.limits,
-            drive_limits: lim,
-            map: Vec::new(),
-        });
+    for k in 0..carriers.len() {
+        let Some(h) = hook_for(&hooks, carriers, k) else {
+            notes.push(format!("The PLC's transporter {} has no hook in the design: it is not drawn.", carriers[k].name));
+            continue;
+        };
+        for (li, letter) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+            let Some(axis_index) = carriers[k].axes[li] else { continue };
+            let name = [&h.x, &h.y, &h.z][li];
+            let Some(j) = joints_j.iter().find(|j| j["name"].as_str() == Some(name.as_str())) else { continue };
+            joints.push(JointPlan {
+                name: name.clone(),
+                letter,
+                axis_index,
+                a: j["a"].as_str().unwrap_or_default().to_string(),
+                b: j["b"].as_str().unwrap_or_default().to_string(),
+                origin: arr3(&j["origin"]),
+                axis: arr3(&j["axis"]),
+                limits: span(letter, k),
+                drive_limits: (f(&j["limits"][0]), f(&j["limits"][1])),
+                map: Vec::new(),
+            });
+        }
     }
-    if joints.len() < 2 {
-        return Err("the design has no gantry joints (it needs one transporter)".into());
+    if !joints.iter().any(|j| j.letter == 'X') {
+        return Err("the design has no gantry joints (it needs a transporter with a hook)".into());
     }
-    // X: station k of the PLC is tank k of the design
+    // X: station k of the PLC is tank k of the design, wherever each transporter's joint starts and whichever way it runs
     let dx: Vec<f64> = design["geometry"]["stationX"].as_array().map(|a| a.iter().map(|s| f(&s["x"])).collect()).unwrap_or_default();
     let mut sorted: Vec<&StationPoint> = stations.iter().collect();
     sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
     for j in &mut joints {
         match j.letter {
             'X' if sorted.len() >= 2 && sorted.len() == dx.len() => {
-                j.map = sorted.iter().zip(&dx).map(|(s, x)| (s.x, *x)).collect();
-                notes.push(format!("X: the {} PLC stations are the design's {} tanks, in order; positions between them are interpolated.", sorted.len(), dx.len()));
+                // the joint's value for a place on the rail: how far it is from the joint's start along the joint's direction
+                let (o, d) = (j.origin[0], if j.axis[0] < 0.0 { -1.0 } else { 1.0 });
+                let mut m: Vec<(f64, f64)> = sorted.iter().zip(&dx).map(|(s, x)| (s.x, (x - o) * d)).collect();
+                m.sort_by(|a, b| a.0.total_cmp(&b.0));
+                j.map = m;
+                notes.push(format!("{}: the {} PLC stations are the design's {} stations, in order; positions between them are interpolated.", j.name, sorted.len(), dx.len()));
             }
             'Y' => {
                 // the stations' row is where the jig hangs over the middle of the tank (the joint's start is the tank's centre line);
@@ -91,7 +134,7 @@ pub fn from_design(base: &ModelPlan, design: &Json, script: Vec<Json>, stations:
                 let down = stations.iter().filter_map(|s| s.z_down).fold(f64::NAN, f64::max);
                 if up.is_finite() && down.is_finite() && down > up {
                     j.map = vec![(up, j.drive_limits.0), (down, j.drive_limits.1)];
-                    notes.push(format!("Z: the PLC's up height ({up:.0} mm) is the carry height and its deepest dip ({down:.0} mm) seats the jig in the tank (hoist stroke {:.0} mm).", j.drive_limits.1));
+                    notes.push(format!("{}: the PLC's up height ({up:.0} mm) is the carry height and its deepest dip ({down:.0} mm) seats the jig in the tank (hoist stroke {:.0} mm).", j.name, j.drive_limits.1));
                 }
             }
             _ => {}
@@ -116,6 +159,14 @@ pub fn from_design(base: &ModelPlan, design: &Json, script: Vec<Json>, stations:
         notes.push(format!("Enhanced (mesh) standard: {} parts are library meshes in Solidcraft; the physics keeps the design's frames and sizes.", meshes.len()));
     }
     Ok(ModelPlan { origin, raw: Some(script), parts, joints, notes, envelope: env, devices: Vec::new(), meshes })
+}
+
+fn letter_index(letter: char) -> usize {
+    match letter {
+        'X' => 0,
+        'Y' => 1,
+        _ => 2,
+    }
 }
 
 /// `#rrggbb` as RGB.
@@ -254,6 +305,41 @@ mod tests {
         assert!(!p.commands().iter().any(|c| c["params"]["body_name"] == "Motor X"), "no plain box among the meshes");
         // a design with no visual block is the solid design as before
         assert!(from_design(&base(), &design(), vec![], &stations()).unwrap().meshes.is_empty());
+    }
+
+    /// Two transporters on one rail and a hand-over stand at x 1500: A runs east from x 0, B west from x 3000.
+    fn two() -> Json {
+        let mut parts = vec![json!({"name":"Rail","grounded":true,"bodies":[{"kind":"box","name":"Rail south","corner":[-300.0,-900.0,2500.0],"size":[3600.0,250.0,300.0]}]})];
+        let mut joints = Vec::new();
+        for (id, x0, d) in [("A", 0.0, 1.0), ("B", 3000.0, -1.0)] {
+            let n = format!("Transporter {id}");
+            for (p, z) in [("bridge", 2300.0), ("trolley", 2100.0), ("hook", 1500.0)] {
+                parts.push(json!({"name": format!("{n} {p}"), "grounded": false, "bodies": [{"kind":"box","name": format!("{n} {p} body"),"corner":[x0 - 50.0, -50.0, z],"size":[100.0,100.0,200.0]}]}));
+            }
+            joints.push(json!({"name": format!("{n} X"),"a":"Rail","b": format!("{n} bridge"),"origin":[x0,0.0,2500.0],"axis":[d,0.0,0.0],"limits":[0.0,1500.0]}));
+            joints.push(json!({"name": format!("{n} Y"),"a": format!("{n} bridge"),"b": format!("{n} trolley"),"origin":[x0,0.0,2300.0],"axis":[0.0,1.0,0.0],"limits":[0.0,400.0]}));
+            joints.push(json!({"name": format!("{n} Z"),"a": format!("{n} trolley"),"b": format!("{n} hook"),"origin":[x0,0.0,2100.0],"axis":[0.0,0.0,-1.0],"limits":[0.0,800.0]}));
+        }
+        json!({"meta":{"name":"two"},"geometry":{"envelope":[3600.0,2000.0,3000.0],"stationX":[{"id":"T1","x":0.0},{"id":"H1","x":1500.0},{"id":"T2","x":3000.0}],"parts":parts,"joints":joints}})
+    }
+
+    #[test]
+    fn every_plc_transporter_drives_its_own_transporter_of_the_design() {
+        // the PLC's rows: A on axis rows 0 (X) and 1 (hoist), B on 2 and 3, neither with a Y axis; B is listed first to show names win over order
+        let c = vec![CarrierAxes { name: "Transporter B".into(), axes: [Some(2), None, Some(3)] }, CarrierAxes { name: "Transporter A".into(), axes: [Some(0), None, Some(1)] }];
+        let st: Vec<StationPoint> = [0.0, 1500.0, 3000.0].iter().enumerate().map(|(i, x)| StationPoint { name: format!("S{i}"), x: *x, y: None, z_up: Some(150.0), z_down: Some(950.0), width: None }).collect();
+        let p = from_design_carriers(&ModelPlan::default(), &two(), vec![], &st, &c).unwrap();
+        let j = |n: &str| p.joints.iter().find(|j| j.name == n).unwrap_or_else(|| panic!("no joint {n}: {:?}", p.joints.iter().map(|j| &j.name).collect::<Vec<_>>()));
+        assert_eq!(p.joints.len(), 4, "X and the hoist of each; no Y axis in the PLC");
+        assert_eq!((j("Transporter A X").axis_index, j("Transporter A Z").axis_index, j("Transporter B X").axis_index, j("Transporter B Z").axis_index), (0, 1, 2, 3));
+        let (ax, bx) = (j("Transporter A X"), j("Transporter B X"));
+        assert_eq!((ax.to_joint(0.0), ax.to_joint(1500.0)), (0.0, 1500.0), "A runs east from its start");
+        assert_eq!((bx.to_joint(3000.0), bx.to_joint(1500.0), bx.to_joint(2250.0)), (0.0, 1500.0, 750.0), "B runs west from the far end: both reach the hand-over");
+        assert_eq!((j("Transporter B Z").to_joint(150.0), j("Transporter B Z").to_joint(950.0)), (0.0, 800.0));
+        // one PLC transporter on a design of two drives the first, as before
+        let base = ModelPlan { joints: vec![JointPlan { name: "Axis X".into(), letter: 'X', axis_index: 0, a: String::new(), b: String::new(), origin: [0.0; 3], axis: [0.0; 3], limits: (0.0, 3000.0), drive_limits: (0.0, 3000.0), map: Vec::new() }], ..Default::default() };
+        let p1 = from_design(&base, &two(), vec![], &st).unwrap();
+        assert_eq!(p1.joints.iter().map(|j| j.name.as_str()).collect::<Vec<_>>(), ["Transporter A X"]);
     }
 
     #[test]

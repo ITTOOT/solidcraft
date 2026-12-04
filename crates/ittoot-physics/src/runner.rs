@@ -6,7 +6,7 @@
 
 use crate::fluid::{self, Level, Supply};
 use crate::loads::{Line, LineOut};
-use crate::physics::{Outputs, Physics, World};
+use crate::physics::{hook_axes, step_together, Outputs, Physics, World};
 use crate::physio;
 use crate::plant::{Plant, PlantOut};
 use serde_json::Value as Json;
@@ -45,7 +45,12 @@ pub struct StepOut {
 /// The state of one physics run, whatever the design is.
 #[derive(Default)]
 pub struct Runner {
+    /// The world of the transporter `Inputs::axes` names (or the design's first): its outputs are `out` and its flags go to the PLC.
     pub world: Option<World>,
+    /// The design's other transporters on the same rail, each with its own hook; solid to the first and to each other.
+    pub others: Vec<World>,
+    /// What the physics says of each of the others after the last step (`None`: the PLC did not drive it).
+    pub others_out: Vec<Option<Outputs>>,
     pub line: Option<Line>,
     pub line_out: LineOut,
     pub plant: Option<Plant>,
@@ -183,24 +188,36 @@ impl Runner {
         let mut res = StepOut::default();
         let key = (stamp, s0.wall_thickness_mm.to_bits(), s0.solid_parts.clone());
         if self.world.is_none() || self.built.as_ref() != Some(&key) {
-            match World::from_design(design, s0) {
+            // every hook of the design: the one the inputs name first (the others stand beside it on the rail)
+            let hooks = hook_axes(design);
+            let first = inp.axes.as_ref().and_then(|a| hooks.iter().position(|h| h.z == a[2] || h.x == a[0])).unwrap_or(0);
+            match World::from_design_hook(design, s0, first) {
                 Ok(mut w) => {
                     self.levels = w.tank_levels().into_iter().map(|(mm, max, area)| Level { mm, max_mm: max, area_m2: area }).collect();
                     self.sent_level.clear();
                     w.reset();
                     self.world = Some(w);
+                    self.others = (0..hooks.len()).filter(|i| *i != first).filter_map(|i| World::from_design_hook(design, s0, i).ok()).collect();
+                    for o in &mut self.others {
+                        o.reset();
+                    }
+                    self.others_out = vec![None; self.others.len()];
                     self.built = Some(key);
                     self.message.clear();
                 }
                 Err(e) => {
                     self.world = None;
+                    self.others.clear();
                     self.message = format!("No physics for this design: {e}");
                     return res;
                 }
             }
         }
         let Some([xn, yn, zn]) = inp.axes.clone() else { return res };
-        let (Some(x), Some(y), Some(z)) = (inp.commanded.get(&xn).copied(), inp.commanded.get(&yn).copied(), inp.commanded.get(&zn).copied()) else { return res };
+        // a transporter with no Y axis in the PLC (the plating line's) keeps its trolley where the model has it
+        let y_now = self.world.as_ref().map(|w| w.st.carrier[1]).unwrap_or(0.0);
+        let (Some(x), Some(z)) = (inp.commanded.get(&xn).copied(), inp.commanded.get(&zn).copied()) else { return res };
+        let y = inp.commanded.get(&yn).copied().unwrap_or(y_now);
         let dt = inp.dt.clamp(0.0, 0.5);
         // the physics only moves what Solidcraft's own model has: with no sway joints there it treats the jig as rigid on its hook, and with no rock joints the tanks as bolted down,
         // so what is drawn is what was checked (a swing the picture does not show would let the drawn jig through a wall)
@@ -239,11 +256,44 @@ impl Runner {
                 l.step(dt, &flow, &supply, s.gravity);
             }
         }
-        let Some(w) = self.world.as_mut() else { return res };
-        w.apply(&s);
         let mms: Vec<f64> = self.levels.iter().map(|l| l.mm).collect();
-        w.set_levels(&mms);
-        let out = w.step(dt, [x, y, z]);
+        let Some(first) = self.world.take() else { return res };
+        let mut all: Vec<World> = std::iter::once(first).chain(std::mem::take(&mut self.others)).collect();
+        let mut cmds: Vec<Option<[f64; 3]>> = vec![Some([x, y, z])];
+        for w in all.iter_mut() {
+            w.apply(&s);
+            w.set_levels(&mms);
+        }
+        for w in all.iter().skip(1) {
+            let hk = &w.hook;
+            let (ox, oz) = (inp.commanded.get(&hk.x).copied(), inp.commanded.get(&hk.z).copied());
+            let oy = inp.commanded.get(&hk.y).copied().unwrap_or(w.st.carrier[1]);
+            cmds.push(ox.zip(oz).map(|(ox, oz)| [ox, oy, oz]));
+        }
+        let mut outs = step_together(&mut all, dt, &cmds).into_iter();
+        let out = outs.next().flatten().unwrap_or_default();
+        self.others_out = outs.collect();
+        let mut it = all.into_iter();
+        self.world = it.next();
+        self.others = it.collect();
+        // the others' joints: where each really is, its swing and its rope
+        for (w, o) in self.others.iter().zip(&self.others_out) {
+            let Some(o) = o else { continue };
+            let hk = &w.hook;
+            let (orx, ory) = sway_names(&hk.z);
+            let has = |n: &str| design_has(n) && live_has(n);
+            res.drives.push((hk.x.clone(), o.carrier[0]));
+            if inp.commanded.contains_key(&hk.y) || has(&hk.y) {
+                res.drives.push((hk.y.clone(), o.carrier[1]));
+            }
+            res.drives.push((hk.z.clone(), o.carrier[2]));
+            if has(&orx) {
+                res.drives.push((orx, o.sway_deg[0]));
+            }
+            if has(&ory) {
+                res.drives.push((ory, o.sway_deg[1]));
+            }
+        }
         let touching = out.contact.is_some() && out.blocked.iter().any(|b| *b);
         if touching && !self.was_touching {
             self.hits += 1;
@@ -251,7 +301,9 @@ impl Runner {
         self.was_touching = touching;
         self.peak_impact = self.peak_impact.max(out.impact);
         res.drives.push((xn.clone(), out.carrier[0]));
-        res.drives.push((yn.clone(), out.carrier[1]));
+        if inp.commanded.contains_key(&yn) || (design_has(&yn) && live_has(&yn)) {
+            res.drives.push((yn.clone(), out.carrier[1]));
+        }
         res.drives.push((zn.clone(), out.carrier[2]));
         let has = |n: &str| design_has(n) && live_has(n);
         if has(&rx) {

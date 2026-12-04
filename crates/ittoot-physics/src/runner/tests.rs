@@ -146,3 +146,27 @@ fn names_and_arithmetic_the_runner_uses() {
     assert_eq!(rope_sag_mm(5000.0, 3000.0), 350.0);
     assert_eq!((opening(0.0), opening(1.0), opening(50.0), opening(250.0), opening(-3.0)), (0.0, 1.0, 0.5, 1.0, 0.0));
 }
+
+#[test]
+fn the_runner_drives_every_transporter_of_the_design_and_keeps_them_apart() {
+    let d = crate::physics::tests::two_transporters();
+    let s = Physics { sway: false, ..Physics::default() };
+    let mut r = Runner::new();
+    let joints: Vec<String> = d["geometry"]["joints"].as_array().unwrap().iter().filter_map(|j| j["name"].as_str().map(String::from)).collect();
+    let axes = ["Transporter A X".to_string(), "Transporter A Y".to_string(), "Transporter A Z".to_string()];
+    let mut last = StepOut::default();
+    for k in 0..400 {
+        let t = k as f64 * 0.05;
+        // no Y axis in the PLC: only X and the hoist are commanded
+        let cmd: BTreeMap<String, f64> = [("Transporter A X", (t * 400.0).min(3000.0)), ("Transporter A Z", 0.0), ("Transporter B X", (t * 200.0).min(5000.0)), ("Transporter B Z", 0.0)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let inp = Inputs { dt: 0.05, axes: Some(axes.clone()), commanded: &cmd, live_joints: Some(&joints), signal: &|_| None };
+        last = r.step(&s, &d, 1, &inp);
+    }
+    assert_eq!(r.others.len(), 1, "B is the other transporter");
+    let get = |n: &str| last.drives.iter().find(|(j, _)| j == n).map(|(_, v)| *v);
+    let (ax, bx) = (get("Transporter A X").unwrap(), get("Transporter B X").unwrap());
+    assert!((ax - 3000.0).abs() < 1.0);
+    assert!(6000.0 - bx >= 3800.0 - 0.01 && bx < 5000.0, "B is held off A ({bx})");
+    assert!(get("Transporter B Z").is_some() && get("Transporter A Y").is_some());
+    assert!(r.others_out[0].as_ref().is_some_and(|o| o.blocked[0]));
+}

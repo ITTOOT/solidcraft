@@ -234,6 +234,42 @@ pub fn station_points(records: &[Record]) -> Vec<StationPoint> {
         .collect()
 }
 
+/// A transporter (gantry, crane, shuttle) as the PLC's data has it: a row that names an axis row for each of its letters, such as
+/// `transports[1]` with `axisX := 2`, `axisY := -1` (none), `axisZ := 3`. A line of several transporters has a row each.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarrierAxes {
+    pub name: String,
+    /// The PLC's axis row for X, Y and Z; `None` when the transporter has no such axis.
+    pub axes: [Option<i64>; 3],
+}
+
+/// The axis row a field names for a letter: `axisX`, `axis_z`, `xAxis`.
+fn axis_ref(r: &Record, letter: char) -> Option<Option<i64>> {
+    let want = letter.to_string();
+    r.fields.iter().find_map(|(k, v)| {
+        let w = words(k);
+        (w.len() == 2 && ((w[0] == "axis" && w[1] == want) || (w[1] == "axis" && w[0] == want))).then(|| number(v)).flatten().map(|n| (n >= 0.0).then_some(n as i64))
+    })
+}
+
+/// Every transporter of the PLC's data, in row order: rows that name the axis rows of at least two letters (X and the hoist, say).
+/// Data without such rows is one transporter on axis rows 0, 1 and 2, as a single gantry has always been read.
+pub fn carriers(records: &[Record]) -> Vec<CarrierAxes> {
+    let mut out: Vec<CarrierAxes> = Vec::new();
+    for r in records {
+        let refs = ['x', 'y', 'z'].map(|l| axis_ref(r, l));
+        if refs.iter().filter(|a| a.is_some()).count() < 2 {
+            continue;
+        }
+        let axes = refs.map(Option::flatten);
+        if axes.iter().all(Option::is_none) {
+            continue;
+        }
+        out.push(CarrierAxes { name: r.text_of(&["name"]).unwrap_or_else(|| format!("{} {}", r.array, r.index)), axes });
+    }
+    out
+}
+
 /// Run every rule. `overrides` are the user's numbers by key and win over any rule.
 pub fn infer(records: &[Record], overrides: &BTreeMap<String, f64>) -> Inference {
     let mut out = Inference::default();
@@ -500,6 +536,15 @@ mod tests {
         recs.push(rec("Stations_01", "stations", 9, &[("x", "13000.0"), ("y", "3000.0")]));
         let bad = infer(&recs, &BTreeMap::new());
         assert!(bad.warnings.iter().any(|w| w.contains("beyond the length")), "{:?}", bad.warnings);
+    }
+
+    #[test]
+    fn every_transporter_row_names_its_own_axis_rows() {
+        let t = |i: usize, name: &str, x: &str, y: &str, z: &str| rec("Transport_01", "transports", i, &[("name", name), ("axisX", x), ("axisY", y), ("axisZ", z), ("speed", "500.0")]);
+        let rows = vec![t(0, "'Transporter A'", "0", "-1", "1"), t(1, "'Transporter B'", "2", "-1", "3"), rec("Transport_01", "axes", 0, &[("name", "'Transporter A X'"), ("limitMax", "21400.0")])];
+        let c = carriers(&rows);
+        assert_eq!(c, vec![CarrierAxes { name: "Transporter A".into(), axes: [Some(0), None, Some(1)] }, CarrierAxes { name: "Transporter B".into(), axes: [Some(2), None, Some(3)] }]);
+        assert!(carriers(&rail()).is_empty(), "a gantry's data has no transporter rows");
     }
 
     #[test]
