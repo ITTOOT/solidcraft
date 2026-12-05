@@ -10,7 +10,9 @@
 //!   job row) and `Jobs_01_Live.rows[j]` (state, station, transport, phase, target).
 //!
 //! Nothing is written to the PLC unless `--write` is given (then the physics flags, `Physics_01`, as the bridge writes them).
-//! usage: platinglive <design folder> <opc.tcp://ip:4840> [seconds] [--csv out.csv] [--write]
+//! With `--solidcraft <port>` it is the live twin: the design's own model script is built in that running Solidcraft (skip with `--no-build`
+//! when it is already there) and every joint the physics gives (both transporters' axes, swing, tanks) is driven in it as the PLC runs.
+//! usage: platinglive <design folder> <opc.tcp://ip:4840> [seconds] [--csv out.csv] [--write] [--solidcraft <port> [--no-build]]
 //! Prints PASS or FAIL for: the transporters found, both moving, the physics keeping them apart, a hand-over at the hand-over station.
 use ittoot_bridge::designmodel::from_design_carriers;
 use ittoot_bridge::driver::{PlcDriver, Value};
@@ -19,7 +21,7 @@ use ittoot_bridge::model::ModelPlan;
 use ittoot_bridge::physics::Physics;
 use ittoot_bridge::runner::{Inputs, Runner, WriteVal};
 use ittoot_opcua::{OpcUaConfig, OpcUaDriver};
-use serde_json::Value as Json;
+use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -82,7 +84,22 @@ fn main() -> Result<(), String> {
     let secs: f64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(120.0);
     let csv_path = args.iter().position(|a| a == "--csv").and_then(|i| args.get(i + 1)).cloned();
     let write = args.iter().any(|a| a == "--write");
+    let mut sc = match args.iter().position(|a| a == "--solidcraft").and_then(|i| args.get(i + 1)) {
+        Some(port) => {
+            let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default())).map_err(|e| format!("no Solidcraft on port {port}: {e}"))?;
+            Some(solidcraft_control::client::Connection::new(sc_app(), &format!("127.0.0.1:{port}"), Some(token.trim())))
+        }
+        None => None,
+    };
     let design: Json = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if let (Some(c), false) = (sc.as_mut(), args.iter().any(|a| a == "--no-build")) {
+        let script: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        println!("building the model in Solidcraft: {} commands", script.len());
+        for cmd in &script {
+            c.ask("engine.execute", json!({"command": cmd["command"], "params": cmd["params"]})).map_err(|e| format!("{}: {e}", cmd["command"]))?;
+        }
+    }
+    let mut driven: BTreeMap<String, f64> = BTreeMap::new();
     let live_joints: Vec<String> = design["geometry"]["joints"].as_array().into_iter().flatten().filter_map(|j| j["name"].as_str().map(String::from)).collect();
     let mut plc = OpcUaDriver::new(OpcUaConfig::new(url.clone(), std::env::temp_dir().join("ittoot-opcua-platinglive-pki"))).map_err(|e| e.to_string())?;
     plc.connect().map_err(|e| e.to_string())?;
@@ -215,6 +232,16 @@ fn main() -> Result<(), String> {
         if runner.out.blocked[0] || runner.others_out.iter().flatten().any(|o| o.blocked[0]) {
             stopped += 1;
         }
+        if let Some(c) = sc.as_mut() {
+            for (joint, v) in &out.drives {
+                if driven.get(joint).is_none_or(|p| (p - v).abs() > 0.5)
+                    && live_joints.contains(joint)
+                    && c.ask("engine.execute", json!({"command": "joint.drive", "params": {"joint": joint, "value": v, "quiet": true}})).is_ok()
+                {
+                    driven.insert(joint.clone(), *v);
+                }
+            }
+        }
         if let Some(f) = csv.as_mut() {
             let shown: Vec<String> = plan.joints.iter().map(|j| out.drives.iter().find(|(n, _)| *n == j.name).map(|(_, v)| format!("{v:.1}")).unwrap_or_default()).collect();
             let _ = writeln!(f, "{:.2},{}", start.elapsed().as_secs_f64(), shown.join(","));
@@ -231,4 +258,8 @@ fn main() -> Result<(), String> {
     check("no jig changed transporter without standing on the stand", !handovers.iter().any(|h| h.contains("NOT seen")));
     println!("hand-over stand used: {stand_seen}; steps with a transporter stopped by a solid: {stopped}; write errors {write_errors}");
     Ok(())
+}
+
+fn sc_app() -> solidcraft_control::auth::App {
+    solidcraft_control::auth::App { name: "Solidcraft", data_dir: || None, env: |_| None, utc: |s| s.to_string(), default_port: 0 }
 }
