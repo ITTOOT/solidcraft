@@ -235,6 +235,48 @@ fn scale_and_mirror_are_baked_and_the_tree_kept() {
 }
 
 #[test]
+fn authored_normals_are_kept_and_turned_with_the_node() {
+    // A cube whose vertex normals point out from its centre, as a smooth-shaded file has them.
+    let (p, t) = cube(0.01);
+    let ns: Vec<[f32; 3]> = p
+        .iter()
+        .map(|q| {
+            let d = [q[0] - 0.005, q[1] - 0.005, q[2] - 0.005];
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            [d[0] / l, d[1] / l, d[2] / l]
+        })
+        .collect();
+    let mut f = Fixture::default();
+    let m = f.mesh("Smooth", &[(&p, &t, None)]);
+    let bytes: Vec<u8> = ns.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    let v = f.view(&bytes);
+    f.accessors.push(json!({"bufferView": v, "componentType": 5126, "count": ns.len(), "type": "VEC3"}));
+    f.meshes[m]["primitives"][0]["attributes"]["NORMAL"] = json!(f.accessors.len() - 1);
+    let child = f.node(json!({"name": "Child", "mesh": m}));
+    let stretched = f.node(json!({"name": "Wide", "scale": [2.0, 1.0, 1.0], "children": [child]}));
+    f.roots = vec![stretched];
+    let g = read(&f.glb()).unwrap();
+    let ms = meshes(&g);
+    assert_eq!(ms[0].corner_normals.len(), ms[0].triangles.len() * 3, "nine numbers a triangle");
+    // Stretched twice along X, a normal leans towards Y and Z (the inverse transpose), and stays unit.
+    let corner = |k: usize| [ms[0].corner_normals[k * 3], ms[0].corner_normals[k * 3 + 1], ms[0].corner_normals[k * 3 + 2]];
+    for (k, &i) in ms[0].triangles.iter().enumerate() {
+        let n = corner(k);
+        assert!(close((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(), 1.0), "{n:?}");
+        let i = i as usize * 3;
+        let at = [ms[0].positions[i], ms[0].positions[i + 1], ms[0].positions[i + 2]];
+        let s = [(at[0] - 10.0).signum() * 0.5 / 3f64.sqrt(), (at[1] - 5.0).signum() / 3f64.sqrt(), (at[2] - 5.0).signum() / 3f64.sqrt()];
+        let l = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        assert!((0..3).all(|j| (n[j] - s[j] / l).abs() < 1e-5), "corner at {at:?}: {n:?}, wanted {s:?}/{l}");
+    }
+    // A file without normals keeps flat shading.
+    let mut f = Fixture::default();
+    let m = f.cube_mesh("Flat", 0.01);
+    f.roots = vec![f.node(json!({"mesh": m}))];
+    assert!(meshes(&read(&f.glb()).unwrap())[0].corner_normals.is_empty());
+}
+
+#[test]
 fn materials_give_looks() {
     let mut f = Fixture {
         materials: vec![

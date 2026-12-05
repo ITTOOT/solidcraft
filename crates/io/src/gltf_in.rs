@@ -479,6 +479,32 @@ fn det3(m: &Mat) -> f64 {
         + a(0, 2) * (a(1, 0) * a(2, 1) - a(1, 1) * a(2, 0))
 }
 
+/// The matrix that turns normals with a node's frame: the inverse transpose of its 3x3 part
+/// (cofactors over the determinant), so a stretched or mirrored node still shades the right way.
+fn normal_matrix(m: &Mat) -> [[f64; 3]; 3] {
+    let a = |r: usize, c: usize| m[c][r];
+    let d = det3(m);
+    let d = if d.abs() < 1e-300 { 1.0 } else { d };
+    let mut out = [[0.0; 3]; 3];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            let (r1, r2, c1, c2) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
+            *v = (a(r1, c1) * a(r2, c2) - a(r1, c2) * a(r2, c1)) / d;
+        }
+    }
+    out
+}
+
+fn apply_normal(m: &[[f64; 3]; 3], n: Vec3) -> Vec3 {
+    Vec3::new(m[0][0] * n.x + m[0][1] * n.y + m[0][2] * n.z, m[1][0] * n.x + m[1][1] * n.y + m[1][2] * n.z, m[2][0] * n.x + m[2][1] * n.y + m[2][2] * n.z)
+}
+
+/// A unit vector, or +Z for a zero or non-finite one (the display puts it in its triangle's hemisphere).
+fn unit_or_up(v: Vec3) -> Vec3 {
+    let l = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    if l.is_finite() && l > 1e-300 { Vec3::new(v.x / l, v.y / l, v.z / l) } else { Vec3::new(0.0, 0.0, 1.0) }
+}
+
 fn clean_name(s: &str) -> String {
     s.trim().chars().filter(|c| !c.is_control()).take(128).collect()
 }
@@ -653,8 +679,11 @@ impl<'d> Reader<'d, '_, '_> {
             return Ok(());
         }
         let flip = det3(bake) < 0.0;
-        // Primitives by material, in the order they first appear.
-        let mut groups: Vec<(Option<usize>, Vec<Vec3>, Vec<[u32; 3]>)> = Vec::new();
+        let turn_normal = normal_matrix(bake);
+        // Primitives by material, in the order they first appear; the fourth list holds the
+        // shading normal of every triangle corner (nine numbers a triangle) when the file has them.
+        #[allow(clippy::type_complexity)]
+        let mut groups: Vec<(Option<usize>, Vec<Vec3>, Vec<[u32; 3]>, Vec<f64>, bool)> = Vec::new();
         for (k, prim) in mesh.primitives().enumerate() {
             let tris = match self.primitive(&prim) {
                 Ok(Some(t)) => t,
@@ -668,20 +697,36 @@ impl<'d> Reader<'d, '_, '_> {
             let at = match groups.iter().position(|g| g.0 == material) {
                 Some(at) => at,
                 None => {
-                    groups.push((material, Vec::new(), Vec::new()));
+                    groups.push((material, Vec::new(), Vec::new(), Vec::new(), false));
                     groups.len() - 1
                 }
             };
             let Some(group) = groups.get_mut(at) else { continue };
             let offset = u32::try_from(group.1.len()).map_err(|_| IoError::Invalid("glTF mesh too large".into()))?;
+            let first = group.1.len();
             group.1.extend(tris.0.iter().map(|p| solidcraft_doc::apply_point(bake, *p)));
-            group.2.extend(tris.1.iter().map(|t| {
-                let t = t.map(|i| i + offset);
-                if flip { [t[0], t[2], t[1]] } else { t }
-            }));
+            for t in &tris.1 {
+                let corners = if flip { [t[0], t[2], t[1]] } else { *t };
+                group.2.push(corners.map(|i| i + offset));
+                // Authored normals turn with the node (inverse transpose); a primitive without them
+                // shades each triangle flat, as before.
+                let flat = {
+                    let p = |i: u32| group.1.get(first + i as usize).copied().unwrap_or(Vec3::ZERO);
+                    let (a, b, c) = (p(corners[0]), p(corners[1]), p(corners[2]));
+                    unit_or_up((b - a).cross(c - a))
+                };
+                for i in corners {
+                    let n = match &tris.2 {
+                        Some(ns) => ns.get(i as usize).map(|n| unit_or_up(apply_normal(&turn_normal, *n))).unwrap_or(flat),
+                        None => flat,
+                    };
+                    group.3.extend([n.x, n.y, n.z]);
+                }
+            }
+            group.4 |= tris.2.is_some();
         }
         let several = groups.len() > 1;
-        for (k, (material, positions, triangles)) in groups.into_iter().enumerate() {
+        for (k, (material, positions, triangles, normals, authored)) in groups.into_iter().enumerate() {
             if triangles.is_empty() {
                 continue;
             }
@@ -701,7 +746,9 @@ impl<'d> Reader<'d, '_, '_> {
                 positions: positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
                 triangles: triangles.iter().flatten().copied().collect(),
                 color: look.as_ref().map(Look::rgb),
-                corner_normals: Default::default(),
+                // A file's own NORMAL attribute is honoured, as OBJ `vn` normals are; a body with
+                // none keeps flat shading (insert with `crease_angle_degrees: 0` to drop them).
+                corner_normals: if authored && normals.len() == triangles.len() * 9 { normals.into() } else { Default::default() },
             });
             self.looks.push(look);
             self.plan.bodies.push(slot);
@@ -711,7 +758,7 @@ impl<'d> Reader<'d, '_, '_> {
 
     /// A primitive's vertices (file units) and triangles; `None` for points and lines.
     #[allow(clippy::type_complexity)]
-    fn primitive(&mut self, prim: &gltf::Primitive<'_>) -> std::result::Result<Option<(Vec<Vec3>, Vec<[u32; 3]>)>, String> {
+    fn primitive(&mut self, prim: &gltf::Primitive<'_>) -> std::result::Result<Option<(Vec<Vec3>, Vec<[u32; 3]>, Option<Vec<Vec3>>)>, String> {
         let mode = prim.mode();
         if !matches!(mode, Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan) {
             return Ok(None);
@@ -720,6 +767,12 @@ impl<'d> Reader<'d, '_, '_> {
         let raw = self.accessor(&acc, Dimensions::Vec3)?;
         let positions: Vec<Vec3> = raw.as_chunks::<3>().0.iter().map(|c| Vec3::new(c[0], c[1], c[2])).collect();
         let n = positions.len();
+        // Shading normals, one a vertex: optional, and a malformed or short list is simply not used.
+        let normals: Option<Vec<Vec3>> = prim
+            .get(&gltf::Semantic::Normals)
+            .filter(|a| a.count() == n && a.data_type() == DataType::F32)
+            .and_then(|a| self.accessor(&a, Dimensions::Vec3).ok())
+            .map(|raw| raw.as_chunks::<3>().0.iter().map(|c| Vec3::new(c[0], c[1], c[2])).collect());
         let indices: Vec<u32> = match prim.indices() {
             Some(a) => {
                 if !matches!(a.data_type(), DataType::U8 | DataType::U16 | DataType::U32) {
@@ -755,11 +808,15 @@ impl<'d> Reader<'d, '_, '_> {
         // Only the vertices used.
         let mut map: HashMap<u32, u32> = HashMap::new();
         let mut used = Vec::new();
+        let mut used_normals = Vec::new();
         for t in &mut tris {
             for i in t.iter_mut() {
                 let next = used.len() as u32;
                 *i = *map.entry(*i).or_insert_with(|| {
                     used.push(positions.get(*i as usize).copied().unwrap_or(Vec3::ZERO));
+                    if let Some(ns) = &normals {
+                        used_normals.push(ns.get(*i as usize).copied().unwrap_or(Vec3::ZERO));
+                    }
                     next
                 });
             }
@@ -769,7 +826,7 @@ impl<'d> Reader<'d, '_, '_> {
         if self.vertices > MAX_VERTICES || self.triangles > MAX_TRIANGLES {
             return Err(format!("more than {MAX_TRIANGLES} triangles or {MAX_VERTICES} vertices in all"));
         }
-        Ok(Some((used, tris)))
+        Ok(Some((used, tris, normals.map(|_| used_normals))))
     }
 
     /// An accessor's values (`dims` per element) as numbers; normalized integers as fractions.
