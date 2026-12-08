@@ -5,6 +5,26 @@ use crate::theme::*;
 use egui::{Align2, Color32, FontId, Id, Margin, RichText, Sense, Stroke, Ui};
 use ittoot_bridge::discover::{filter_suggestions, Suggestion};
 
+/// The IT-TO-OT logo (orange), `height` points high. Decoded and scaled down once, then kept for the life of the window.
+pub fn logo(ui: &mut Ui, height: f32) {
+    let id = Id::unique(("ittoot-logo", height.to_bits()));
+    let texture: Option<egui::TextureHandle> = ui.data(|d| d.get_temp(id)).or_else(|| {
+        let full = image::load_from_memory(include_bytes!("../assets/ittoot-logo-orange.png")).ok()?.to_rgba8();
+        // twice the size shown, so it stays sharp on a scaled screen without shimmering
+        let h = (height * 2.0).max(1.0) as u32;
+        let w = (full.width() * h / full.height().max(1)).max(1);
+        let small = image::imageops::resize(&full, w, h, image::imageops::FilterType::Lanczos3);
+        let pixels = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], small.as_raw());
+        let handle = ui.ctx().load_texture("ittoot-logo", pixels, egui::TextureOptions::LINEAR);
+        ui.data_mut(|d| d.insert_temp(id, handle.clone()));
+        Some(handle)
+    });
+    if let Some(t) = texture {
+        let size = t.size_vec2();
+        ui.add(egui::Image::new((t.id(), size * (height / size.y.max(1.0)))));
+    }
+}
+
 pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.18))

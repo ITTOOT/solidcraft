@@ -78,7 +78,8 @@ impl App {
         }
         egui::Panel::top("top").frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("ITTOOT").color(ACCENT).strong().size(18.0));
+                logo(ui, 30.0);
+                ui.add_space(8.0);
                 ui.label(RichText::new("SOLIDCRAFT").strong().size(18.0));
                 ui.label(RichText::new("  OT Connection Bridge").color(DIM).size(15.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -137,6 +138,11 @@ impl App {
     // ---------------------------------------------------------------- Live
     /// What the machine is doing now, narrow enough to sit beside the model: the axes' positions and every device's colour, state and number.
     fn page_live(&mut self, ui: &mut Ui) {
+        // on its own (--compact) there is no title bar, so the logo heads the page
+        if self.hide_job {
+            logo(ui, 36.0);
+            ui.add_space(6.0);
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Live").heading());
             let (t, c) = match &self.link_state {
