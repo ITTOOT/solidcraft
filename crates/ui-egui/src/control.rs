@@ -515,14 +515,36 @@ pub(crate) fn view_scene(app: &SolveApp, guides: solidcraft_engine::view::Guides
     if app.preferences.section_hatch == crate::prefs::SectionHatch::One {
         scene.part_hatch = None;
     }
+    scene.look = window_look(app);
     Ok(scene)
 }
 
-/// The grid and the origin's axes as the window shows them (the Grid and Origin switches).
+/// The grid, the origin's axes and the bodies' edges as the window shows them (the Grid and
+/// Origin switches, and the visual style: plain Shaded draws no edges).
 pub(crate) fn window_guides(app: &SolveApp) -> solidcraft_engine::view::Guides {
     solidcraft_engine::view::Guides {
         grid: (app.session.active_sketch.is_some() || app.ui.show_grid) && !crate::viewport::active_view(app).hide_grid,
         axes: app.origin_visible(),
+        edges: app.ui.visual_style != 1,
+    }
+}
+
+/// How the window lights and outlines the model, for a picture of it: Preferences › Graphics
+/// (material finish, dark-part shading, ambient occlusion, supersampling) and the visual style's
+/// outline. A picture is a still view, so adaptive supersampling counts as settled.
+pub(crate) fn window_look(app: &SolveApp) -> solidcraft_viewport::SceneLook {
+    let up = match app.cam.up {
+        solidcraft_viewport::UpAxis::Z => solidcore_record::Vec3::Z,
+        solidcraft_viewport::UpAxis::Y => solidcore_record::Vec3::Y,
+    };
+    let ssaa = app.preferences.supersampling;
+    solidcraft_viewport::SceneLook {
+        studio: crate::safe_graphics::material_finish(app),
+        dark_parts: crate::safe_graphics::dark_parts_shading(app),
+        up,
+        ao_radius: crate::viewport::ao_radius(app),
+        outline: matches!(app.ui.visual_style, 0 | 3),
+        ssaa: if ssaa.is_finite() && ssaa > 1.0 { ssaa.min(4.0) } else { 1.0 },
     }
 }
 
@@ -1414,7 +1436,7 @@ fn ui_render(app: &mut SolveApp, q: params::Render) -> Outcome {
     // As the window shows it (`view_scene`). The grid and the axes as the window shows
     // them, unless the request says: `grid` and `axes` leave them out or put them in.
     let shown = window_guides(app);
-    let guides = solidcraft_engine::view::Guides { grid: q.grid.unwrap_or(shown.grid), axes: q.axes.unwrap_or(shown.axes) };
+    let guides = solidcraft_engine::view::Guides { grid: q.grid.unwrap_or(shown.grid), axes: q.axes.unwrap_or(shown.axes), edges: shown.edges };
     // A path outside the request's folders is refused before anything is drawn.
     if let Some(Err(e)) = q.path.as_deref().map(vfs::check) {
         return err(e);
@@ -1423,7 +1445,9 @@ fn ui_render(app: &mut SolveApp, q: params::Render) -> Outcome {
         Ok(scene) => scene,
         Err(e) => return err(e),
     };
-    let png = match solidcraft_engine::capture::png(&scene, &app.cam, w, h) {
+    // The camera as the window draws it (`drawn`): its Perspective switch and angle, not the
+    // camera's own stored angle, so a picture frames what the window frames.
+    let png = match solidcraft_engine::capture::png(&scene, &drawn(app), w, h) {
         Ok(png) => png,
         Err(e) => return err(format!("render failed: {e}")),
     };
@@ -1602,6 +1626,51 @@ mod tests {
             "location":{"type":"dock","zone":"left"},"size":{"width":280,"height":240}}}}),
             json!({"command":"panel.collapse","params":{"target":{"type":"instance","id":"log"},"collapsed":true}}),
         ]
+    }
+
+    /// `ui.render` shows the model as the window does: the material finish, the
+    /// occlusion and supersampling of Preferences › Graphics, and the visual style's outline and
+    /// edges; turned off there, a picture is the plain one of old.
+    /// `ui.render` draws with the camera the window draws with: orthographic when Perspective
+    /// view is off, at the window's angle when it is on (it used the camera's stored angle, so
+    /// a picture ignored the switch and could frame differently from the window).
+    #[test]
+    fn ui_render_draws_with_the_windows_camera() {
+        static FOV: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
+        solidcraft_engine::capture::install(std::sync::Arc::new(|_, cam, w, h| {
+            if let Ok(mut f) = FOV.lock() {
+                f.push(cam.fov);
+            }
+            Ok(solidcraft_engine::capture::Picture { rgba: vec![255; (w * h * 4) as usize], renderer: "gpu" })
+        }));
+        let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.run("solid.box", json!({"length":10,"width":10,"height":10})).unwrap();
+        app.cam.fov = 0.9;
+        for perspective in [false, true] {
+            app.ui.perspective = perspective;
+            let out = super::ui_render(&mut app, super::params::Render { path: None, width: 32.0, height: 24.0, grid: None, axes: None });
+            assert!(matches!(&out, super::Outcome::Done(v) if v["ok"] == true), "the picture is drawn");
+        }
+        let seen = FOV.lock().map(|f| f.clone()).unwrap_or_default();
+        assert_eq!(seen, vec![0.0, app.view_fov()], "orthographic, then the window's angle, never the stored 0.9");
+    }
+
+    #[test]
+    fn pictures_follow_the_windows_graphics_and_visual_style() {
+        let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.preferences.viewport_material_finish = true;
+        app.preferences.supersampling = 2.0;
+        app.ui.visual_style = 1;
+        let look = super::window_look(&app);
+        assert!(look.studio && !look.outline && look.ssaa == 2.0, "{look:?}");
+        assert!(!super::window_guides(&app).edges, "plain Shaded draws no edges");
+        app.preferences.viewport_material_finish = false;
+        app.preferences.supersampling = 1.0;
+        app.ui.visual_style = 0;
+        let look = super::window_look(&app);
+        assert!(!look.studio && look.outline && look.ssaa == 1.0, "{look:?}");
+        assert!(super::window_guides(&app).edges);
+        assert_eq!(look.ao_radius, 0.0, "an empty design has no occlusion");
     }
     #[test]
     fn panel_control_single_atomic_batch_and_script_share_live_runtime_without_geometry_or_camera_work() {

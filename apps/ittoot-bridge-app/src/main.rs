@@ -5,6 +5,7 @@
 
 mod designpage;
 mod engpage;
+mod fieldsite;
 mod hmipage;
 mod physpage;
 mod jobpage;
@@ -191,6 +192,9 @@ pub struct App {
     shot: Option<Shot>,
     /// `--save-deployment`: write the record once the model is ready, then quit (no window needed by hand).
     save_deployment_and_quit: bool,
+    /// `--site <twin_site.json>`: the site's field, the twin as the PLANT of every PLC (`--site-write` writes the plant blocks;
+    /// `--site-solidcraft <port>` makes the hand valves and the tanker in that Solidcraft and follows clicks on the valves).
+    pub field: Option<std::sync::Arc<std::sync::Mutex<fieldsite::FieldView>>>,
 }
 
 /// What one model target is doing: the Solidcraft this bridge started, the link to it, a note.
@@ -297,6 +301,7 @@ impl App {
             pending_table: None,
             shot: None,
             save_deployment_and_quit: false,
+            field: None,
         };
         app.ensure_simulated_link();
         app.ensure_models();
@@ -885,6 +890,11 @@ fn main() -> eframe::Result {
         app.pending_table = Some(t);
     }
     app.autorun = u8::from(args.iter().any(|a| a == "--go"));
+    if let Some(site) = arg(&args, "--site") {
+        let port = arg(&args, "--site-solidcraft").and_then(|p| p.parse::<u16>().ok());
+        let opts = fieldsite::FieldOptions { write: args.iter().any(|a| a == "--site-write"), solidcraft: port, build: port.is_some() && !args.iter().any(|a| a == "--site-no-build"), ..Default::default() };
+        app.field = Some(fieldsite::spawn(site, opts));
+    }
     app.demo_on = args.iter().any(|a| a == "--cycle");
     app.hide_job = args.iter().any(|a| a == "--compact");
     app.shot_delay = arg(&args, "--shot-delay").and_then(|s| s.parse().ok()).unwrap_or(0.0);

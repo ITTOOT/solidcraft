@@ -21,9 +21,11 @@ const DFG_SIZE: usize = 128;
 /// Hammersley samples per table texel: the fewest (of 512, 1024, 2048) within 0.01 of Khronos's table.
 const DFG_SAMPLES: u32 = 1024;
 
-/// Mips of the specular map: 256 × 128 (a mirror) down to 8 × 4 (roughness 1).
+/// Mips of the specular map: 1024 × 512 (a mirror) down to 32 × 16 (roughness 1). The satin
+/// levels a painted or brushed face reads (roughness 0.2-0.6) are 512 to 128 texels wide: at a
+/// quarter of that, a large flat metal face showed the room through it as soft blotches.
 pub const SPECULAR_LEVELS: u32 = 6;
-const SPECULAR_WIDTH: usize = 256;
+const SPECULAR_WIDTH: usize = 1024;
 const IRRADIANCE_WIDTH: usize = 32;
 /// GGX samples per texel of each rough level.
 const SAMPLES: u32 = 128;
@@ -101,10 +103,28 @@ fn hammersley(i: u32, n: u32) -> (f32, f32) {
     (i as f32 / n as f32, i.reverse_bits() as f32 * (1.0 / 4_294_967_296.0))
 }
 
-/// The environment `source` seen through a GGX lobe of roughness `rough` about each texel's
-/// direction (the split-sum's prefiltered radiance, with n = v = r), at `width`.
-fn prefiltered(source: &Equirect, rough: f32, width: usize) -> Equirect {
+/// The environment seen through a GGX lobe of roughness `rough` about each texel's direction
+/// (the split-sum's prefiltered radiance, with n = v = r), at `width`, from `pyramid` (the studio
+/// and its halvings, finest first). Filtered importance sampling (Křivánek and Colbert, GPU Gems 3
+/// ch. 20): each sample reads the pyramid level whose texels are about as large as the solid angle
+/// the sample stands for, so a few samples average the whole lobe instead of picking points out of
+/// a sharp studio (which drew its light panels as rows of crisp copies on satin metal).
+fn prefiltered(pyramid: &[Equirect], rough: f32, width: usize) -> Equirect {
     let a = (rough * rough).max(1e-4);
+    let Some(finest) = pyramid.first() else { return Equirect { width, rgb: vec![[0.0; 3]; width * width / 2] } };
+    // The mean solid angle of a texel of the finest level.
+    let texel = 4.0 * PI / (finest.width * finest.height()).max(1) as f32;
+    let last = pyramid.len().saturating_sub(1) as f32;
+    let sample_at = |d: [f32; 3], lod: f32| -> [f32; 3] {
+        let lod = lod.clamp(0.0, last);
+        let (lo, t) = (lod.floor() as usize, lod.fract());
+        let fine = pyramid.get(lo).map_or([0.0; 3], |e| e.sample(d));
+        if t <= 0.0 {
+            return fine;
+        }
+        let coarse = pyramid.get(lo + 1).map_or(fine, |e| e.sample(d));
+        std::array::from_fn(|c| fine[c] * (1.0 - t) + coarse[c] * t)
+    };
     let mut rgb = Vec::with_capacity(width * width / 2);
     for y in 0..width / 2 {
         for x in 0..width {
@@ -123,7 +143,11 @@ fn prefiltered(source: &Equirect, rough: f32, width: usize) -> Equirect {
                 let l: [f32; 3] = std::array::from_fn(|c| 2.0 * nh * h[c] - n[c]);
                 let nl = dot(n, l);
                 if nl > 0.0 {
-                    let s = source.sample(l);
+                    // GGX D(h), and the sample's pdf over directions with n = v: D / 4.
+                    let q = nh * nh * (a * a - 1.0) + 1.0;
+                    let pdf = (a * a / (PI * q * q)).max(1e-6) / 4.0;
+                    let solid = 1.0 / (SAMPLES as f32 * pdf);
+                    let s = sample_at(l, 0.5 * (solid / texel).log2() + 1.0);
                     for c in 0..3 {
                         sum[c] += s[c] * nl;
                     }
@@ -316,7 +340,7 @@ pub(crate) fn prefilter(studio: Equirect) -> (Vec<Equirect>, Equirect) {
     for k in 0..SPECULAR_LEVELS {
         let width = (SPECULAR_WIDTH >> k).max(4);
         let level =
-            if k == 0 { resampled(&source(width), width) } else { prefiltered(&source(width), k as f32 / (SPECULAR_LEVELS - 1) as f32, width) };
+            if k == 0 { resampled(&source(width), width) } else { prefiltered(&pyramid, k as f32 / (SPECULAR_LEVELS - 1) as f32, width) };
         levels.push(level);
     }
     let diffuse = irradiance(&source(IRRADIANCE_WIDTH / 2), IRRADIANCE_WIDTH);
@@ -622,10 +646,47 @@ mod tests {
         assert!(dfg().iter().all(|p| p.iter().all(|c| c.is_finite() && *c >= 0.0) && p[0] + p[1] <= 1.001));
     }
 
+    /// A small bright light in a dark studio, seen through a satin lobe, falls off smoothly away
+    /// from it: one soft highlight, not rows of crisp copies of the light (each GGX sample used to
+    /// pick a point out of a sharp source, which drew the studio's panels as squares on metal).
+    #[test]
+    fn a_satin_level_blurs_a_small_light_into_one_smooth_highlight() {
+        let width = 512;
+        let light = normalized([0.3, 0.4, -0.8]);
+        let rgb = (0..width / 2)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| if dot(direction(x, y, width), light) > 2f32.to_radians().cos() { [100.0; 3] } else { [0.0; 3] })
+            .collect();
+        let mut pyramid = vec![Equirect { width, rgb }];
+        while pyramid.last().is_some_and(|e| e.width > IRRADIANCE_WIDTH) {
+            if let Some(next) = pyramid.last().map(Equirect::halved) {
+                pyramid.push(next);
+            }
+        }
+        let level = prefiltered(&pyramid, 0.4, 256);
+        // Along a great circle away from the light: never brighter further out.
+        let side = normalized(cross(light, [0.0, 1.0, 0.0]));
+        let along: Vec<f32> = (0..50)
+            .map(|deg| {
+                let a = (deg as f32).to_radians();
+                level.sample(std::array::from_fn(|c| light[c] * a.cos() + side[c] * a.sin()))[0]
+            })
+            .collect();
+        assert!(along[0] > 0.5, "the highlight is there: {along:?}");
+        for w in along.windows(2) {
+            assert!(w[1] <= w[0] * 1.03 + 1e-3, "smooth fall-off, no copies of the light: {along:?}");
+        }
+    }
+
     #[test]
     fn the_studio_prefilters_to_finite_levels() {
         let (levels, diffuse) = prefilter(room());
         assert_eq!(levels.first().map(|l| l.width), Some(SPECULAR_WIDTH));
         assert!(levels.iter().chain([&diffuse]).all(|l| l.rgb.iter().flatten().all(|c| c.is_finite() && *c >= 0.0)));
+        // The satin levels (roughness 0.2 to 0.6) keep 128 texels or more round the studio: at 64
+        // and 32 a large flat metal face reflected the room as soft blotches.
+        for k in 1..=3 {
+            assert!(levels[k].width >= 128, "level {k} (roughness {}): {} wide", k as f32 / 5.0, levels[k].width);
+        }
     }
 }

@@ -38,12 +38,76 @@ pub struct SceneMesh {
     /// A value at each of the mesh's positions, in order (a measured curvature, say), that
     /// [`crate::AnalysisMode::Values`] colours the body by; `None` for a body without.
     pub values: Option<Arc<Vec<f32>>>,
+    /// The body's material finish (its look's metallic, roughness and IOR), shown when the
+    /// scene's [`SceneLook::studio`] is on; `None`: a plain satin face, as the viewport shows a
+    /// body without one.
+    pub finish: Option<Finish>,
+    /// Faces with a finish of their own: (B-rep face index, finish).
+    pub face_finishes: Vec<(u32, Finish)>,
+}
+
+/// An opaque surface's material finish, as a PBR look gives it: metallic fraction, perceptual
+/// roughness (both 0..1) and the dielectric's index of refraction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Finish {
+    pub metallic: f32,
+    pub roughness: f32,
+    pub ior: f32,
+}
+
+/// How a picture lights and outlines the model: the window's Graphics preferences and visual
+/// style, so a picture can show the model as the window does. The default is the plain picture
+/// of old (key light, outlines, no studio, no occlusion, no supersampling), which thumbnails and
+/// the command line keep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneLook {
+    /// Opaque faces take their material finish ([`SceneMesh::finish`]), lit by the studio
+    /// environment (image-based lighting), as the viewport with Preferences › Graphics ›
+    /// material finish on.
+    pub studio: bool,
+    /// Dark parts shaded in linear light with a sky fill (Preferences › Graphics).
+    pub dark_parts: bool,
+    /// The world's up: the studio's floor and sky follow it.
+    pub up: Vec3,
+    /// Ambient occlusion radius in world units; 0 draws none.
+    pub ao_radius: f32,
+    /// Silhouette outlines around the model (the visual styles with edges).
+    pub outline: bool,
+    /// Supersampling: drawn this many times the picture's pixels each way and filtered down
+    /// (1: off). It smooths edges where the device has no multisampling.
+    pub ssaa: f32,
+}
+
+impl Default for SceneLook {
+    fn default() -> Self {
+        SceneLook { studio: false, dark_parts: false, up: Vec3::Z, ao_radius: 0.0, outline: true, ssaa: 1.0 }
+    }
+}
+
+impl SceneLook {
+    /// The shader's sky word: the up direction, then 1 for dark-part shading plus 2 for the
+    /// studio finish (as the viewport's `sky_uniform`). A non-finite or zero up falls back to Z.
+    pub fn sky(&self) -> [f32; 4] {
+        let up = self.up.normalized().unwrap_or(Vec3::Z);
+        let w = f32::from(u8::from(self.dark_parts) + 2 * u8::from(self.studio));
+        [up.x as f32, up.y as f32, up.z as f32, w]
+    }
 }
 
 impl SceneMesh {
     /// A solid body in `color`, with no face of its own look.
     pub fn solid(mesh: Arc<Mesh>, color: Rgb) -> SceneMesh {
-        SceneMesh { mesh, color, face_colors: Vec::new(), opacity: 1.0, closed: true, hatch: Hatch(0), values: None }
+        SceneMesh {
+            mesh,
+            color,
+            face_colors: Vec::new(),
+            opacity: 1.0,
+            closed: true,
+            hatch: Hatch(0),
+            values: None,
+            finish: None,
+            face_finishes: Vec::new(),
+        }
     }
 
     /// An open sheet in `color` (not [`SceneMesh::closed`]).
@@ -108,6 +172,8 @@ pub struct Scene {
     pub part_hatch: Option<[Rgb; HATCH_COLOURS]>,
     /// A surface analysis shading the meshes (zebra, draft, curvature map, ...).
     pub analysis: Option<SceneAnalysis>,
+    /// How the picture lights and outlines the model ([`SceneLook`]; the default: as before).
+    pub look: SceneLook,
 }
 
 /// The most planes a section cuts with: the viewport shader's fixed array of clip planes.

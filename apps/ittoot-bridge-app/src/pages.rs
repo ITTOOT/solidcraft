@@ -191,6 +191,58 @@ impl App {
                 }
             });
         });
+        self.field_panel(ui);
+    }
+
+    /// `--site`: the twin as the PLANT of the site's PLCs: the PLCs, the waste tanker, every tank's level and a button per hand valve
+    /// (open green, closed grey; a click in the model does the same).
+    fn field_panel(&mut self, ui: &mut Ui) {
+        let Some(field) = self.field.clone() else { return };
+        let Ok(snap) = field.lock().map(|v| v.clone()) else { return };
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        ui.add_space(6.0);
+        let mut ask: Vec<String> = Vec::new();
+        panel(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Field").strong().size(16.0));
+                ui.label(RichText::new(if snap.write { "the twin is the plant" } else { "reading only" }).color(DIM).size(12.0));
+                for (plc, up) in &snap.plcs {
+                    chip(ui, plc, if *up { OK } else { DIM });
+                }
+                if snap.write_errors > 0 {
+                    chip(ui, &format!("{} write errors", snap.write_errors), WARN);
+                }
+            });
+            if let Some(e) = &snap.error {
+                ui.label(RichText::new(e).color(WARN));
+                return;
+            }
+            if !snap.tanker.is_empty() {
+                ui.label(RichText::new(&snap.tanker).color(INFO).size(14.0));
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (tag, pct) in &snap.vessels {
+                    ui.label(RichText::new(format!("{tag} {pct:.1} %")).size(12.0));
+                    ui.add_space(8.0);
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (id, _tank, label, open) in &snap.hands {
+                    let text = RichText::new(id.trim_start_matches("HV-")).size(12.0).color(if *open { BG } else { FG });
+                    let b = egui::Button::new(text).fill(if *open { OK } else { BG3 });
+                    if ui.add(b).on_hover_text(format!("{label}: {}", if *open { "open (click to close)" } else { "closed (click to open)" })).clicked() {
+                        ask.push(id.clone());
+                    }
+                }
+            });
+            for line in snap.log.iter().take(4) {
+                ui.label(RichText::new(line).color(DIM).size(11.0));
+            }
+        });
+        if !ask.is_empty() && let Ok(mut v) = field.lock() {
+            v.toggles.extend(ask);
+        }
     }
 
     // ---------------------------------------------------------------- Settings

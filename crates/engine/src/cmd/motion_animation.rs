@@ -63,7 +63,7 @@ pub(super) fn export_with(s: &Session, p: &Value, renderer: Option<&Renderer>) -
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(bad(cmd, format!("`{key}` must be true or false"))),
     };
-    let guides = crate::view::Guides { grid: flag("grid", true)?, axes: flag("axes", true)? };
+    let guides = crate::view::Guides { grid: flag("grid", true)?, axes: flag("axes", true)?, edges: true };
     let (default, motion) = match (p.get("view"), p.get("study").or(p.get("joint"))) {
         (Some(_), Some(_)) => return Err(bad(cmd, "give an exploded `view`, a `study` or a `joint`: one of them")),
         (Some(_), None) => {

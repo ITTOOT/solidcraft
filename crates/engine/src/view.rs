@@ -879,12 +879,19 @@ pub struct Guides {
     /// The origin's axes. An axis hidden with `browser.visibility` (`X`, `Y`, `Z`, or the whole
     /// `origin` folder) stays hidden whatever this says, as in the viewport.
     pub axes: bool,
+    /// The bodies' edges (the visual styles with edges; off for plain Shaded).
+    pub edges: bool,
 }
 
 impl Default for Guides {
     fn default() -> Self {
-        Guides { grid: true, axes: true }
+        Guides { grid: true, axes: true, edges: true }
     }
+}
+
+/// A PBR look's parameters as a picture's finish.
+fn finish_of(p: solidcraft_doc::pbr_appearance::PbrParameters) -> solidcraft_viewport::Finish {
+    solidcraft_viewport::Finish { metallic: p.metallic() as f32, roughness: p.roughness() as f32, ior: p.dielectric_ior() as f32 }
 }
 
 /// [`scene_with_section`] with the grid and the axes shown or left out.
@@ -1063,6 +1070,21 @@ fn build_scene(
         // body is drawn solid, so the selection colour reads.
         let opacity = if selected { 1.0 } else { s.doc.model_body_opacity(body) as f32 };
         let cut_solid = !section.is_empty() && body.is_closed() && opacity >= solidcraft_viewport::SEE_THROUGH;
+        // The look's material finish, as the viewport shows it: an opaque body's own look (not a
+        // selection or an identification colour), and faces with finishes of their own.
+        let plain = selected || s.colored_components.is_some();
+        let finish =
+            if plain || opacity < solidcraft_viewport::SEE_THROUGH { None } else { s.doc.model_body_look(body).and_then(|l| l.pbr).map(finish_of) };
+        let face_finishes = if plain {
+            Vec::new()
+        } else {
+            s.doc
+                .face_colors(body)
+                .into_iter()
+                .filter(|(_, l)| l.opacity >= 0.999)
+                .filter_map(|(f, l)| l.pbr.map(|p| (f as u32, finish_of(p))))
+                .collect()
+        };
         sc.meshes.push(SceneMesh {
             mesh: Arc::clone(&mesh),
             color,
@@ -1071,6 +1093,8 @@ fn build_scene(
             closed: body.is_closed(),
             hatch: Default::default(),
             values: None,
+            finish,
+            face_finishes,
         });
         let at = sc.meshes.len() - 1;
         if cosmetic_threads
@@ -1083,7 +1107,7 @@ fn build_scene(
             }
         }
         for (i, e) in mesh.edges.iter().enumerate() {
-            if !mesh.shaded_edge_visible(i) {
+            if !guides.edges || !mesh.shaded_edge_visible(i) {
                 continue;
             }
             sc.lines.push(SceneLine { points: e.clone(), color: p.edge, alpha: 1.0, width: 1.2, on_top: false });
@@ -1673,11 +1697,11 @@ mod tests {
         assert_eq!(count(&all, &axes), 3);
         assert_eq!(all.lines.len(), scene_with_guides(&s, &cam, &s.section, Guides::default()).unwrap().lines.len());
         let render = |g: Guides| scene_with_guides(&s, &cam, &s.section, g).unwrap();
-        let no_grid = render(Guides { grid: false, axes: true });
+        let no_grid = render(Guides { grid: false, axes: true, edges: true });
         assert_eq!((count(&no_grid, &grid), count(&no_grid, &axes), count(&no_grid, &[colors::EDGE])), (0, 3, edges));
-        let no_axes = render(Guides { grid: true, axes: false });
+        let no_axes = render(Guides { grid: true, axes: false, edges: true });
         assert_eq!((count(&no_axes, &grid), count(&no_axes, &axes), count(&no_axes, &[colors::EDGE])), (grid_lines, 0, edges));
-        let bare = render(Guides { grid: false, axes: false });
+        let bare = render(Guides { grid: false, axes: false, edges: true });
         assert_eq!((bare.lines.len(), bare.grid.len()), (edges, 0));
     }
 
@@ -1698,10 +1722,31 @@ mod tests {
         assert_eq!(shown(&s), [colors::AXIS_X, colors::AXIS_Z]);
         s.execute("browser.visibility", &json!({"folder": "origin", "visible": false})).unwrap();
         assert!(shown(&s).is_empty());
-        let sc = scene_with_guides(&s, &cam, &[], Guides { grid: true, axes: true }).unwrap();
+        let sc = scene_with_guides(&s, &cam, &[], Guides { grid: true, axes: true, edges: true }).unwrap();
         assert!(sc.grid.iter().any(|l| l.color == colors::GRID), "the grid is not part of the origin");
         s.execute("browser.visibility", &json!({"folder": "origin", "visible": true})).unwrap();
         assert_eq!(shown(&s), axes);
+    }
+
+    /// A body's PBR look reaches the picture as its finish (so a picture in the studio shines as
+    /// the window does), a see-through or identification-coloured body has none, and a picture
+    /// without edges (plain Shaded) leaves the bodies' edge lines out.
+    #[test]
+    fn the_scene_carries_finishes_and_leaves_edges_out_when_asked() {
+        let mut s = Session::default();
+        s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20, "body_name": "Steel"})).unwrap();
+        let cam = home_camera(&s).unwrap();
+        assert_eq!(scene(&s, &cam).unwrap().meshes[0].finish, None, "no look, no finish");
+        let pbr = json!({"metallic": 1.0, "roughness": 0.25, "dielectric_ior": 1.5});
+        s.execute("appearance.assign", &json!({"bodies": ["Steel"], "color": "#b0b4b8", "pbr": pbr})).unwrap();
+        let sc = scene(&s, &cam).unwrap();
+        assert_eq!(sc.meshes[0].finish, Some(solidcraft_viewport::Finish { metallic: 1.0, roughness: 0.25, ior: 1.5 }));
+        assert_eq!(sc.meshes[0].color, Rgb(0xb0, 0xb4, 0xb8), "a PBR look keeps its own colour (never grey)");
+        s.execute("appearance.assign", &json!({"bodies": ["Steel"], "color": "#b0b4b8", "opacity": 0.5})).unwrap();
+        assert_eq!(scene(&s, &cam).unwrap().meshes[0].finish, None, "a see-through look has no finish");
+        let edges = |on: bool| scene_with_guides(&s, &cam, &[], Guides { grid: false, axes: false, edges: on }).unwrap().lines.len();
+        assert!(edges(true) >= 12, "a box's edges: {}", edges(true));
+        assert_eq!(edges(false), 0, "plain Shaded: no edge lines");
     }
 
     /// A section cuts the headless scene: the clip plane and the cap colour, and the outline

@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex};
 
 use solidcore_record::Vec3;
 use solidcraft_viewport::hatch::Hatch;
-use solidcraft_viewport::{AnalysisMode, Camera, Rgb, SECTION_CAP, Scene, SceneMesh};
+use solidcraft_viewport::{AnalysisMode, Camera, Finish, Rgb, SECTION_CAP, Scene, SceneMesh};
 
-use crate::view::{AccessMap, DrawStats, Frame, GpuScene, GpuTarget, Palette, PaletteIndex, Renderer, analysis_colors, analysis_uniform};
+use crate::view::{AccessMap, DrawStats, Frame, GpuScene, GpuTarget, Material, Palette, PaletteIndex, Renderer, analysis_colors, analysis_uniform};
 use crate::{GpuError, Result, caught, error_scopes};
 
 /// The colour format pictures are drawn in: sRGB bytes as they are, like the viewport's usual
@@ -233,7 +233,10 @@ impl Capturer {
             _ => None,
         };
         let mut frame = frame(scene, cam, [width, height], state.key, access);
-        frame.ao_radius = ao_radius;
+        // An occlusion radius asked for here wins over the scene's own.
+        if ao_radius > 0.0 {
+            frame.ao_radius = ao_radius;
+        }
         // Always a highlight scene of the picture's own, empty without one: the renderer keeps
         // its last highlight scene while the slot is empty (as the viewport does until the next
         // is built), so the previous picture's highlight would show in this one.
@@ -436,6 +439,32 @@ pub fn headless_rgba(
     headless(policy).map_err(|e| e.to_string())?.rgba(scene, cam, width, height)
 }
 
+/// The scene look's occlusion radius, or 0 for none (not finite or not positive).
+fn look_ao(scene: &Scene) -> f32 {
+    let r = scene.look.ao_radius;
+    if r.is_finite() && r > 0.0 { r } else { 0.0 }
+}
+
+/// The scene look's supersampling, 1 (off) to 4; anything else draws at the picture's own size.
+fn look_ssaa(scene: &Scene) -> f32 {
+    let s = scene.look.ssaa;
+    if s.is_finite() && s > 1.0 { s.min(4.0) } else { 1.0 }
+}
+
+/// A finish as the shader's material in colour `c` (sRGB): its linear base colour.
+fn material(c: Rgb, f: Finish) -> Material {
+    let lin = |x: u8| solidcraft_color::srgb::decode8(x) as f32;
+    let unit = |x: f32, fallback: f32| if x.is_finite() { x.clamp(0.0, 1.0) } else { fallback };
+    Material {
+        base: [lin(c.0), lin(c.1), lin(c.2)],
+        metallic: unit(f.metallic, 0.0),
+        roughness: unit(f.roughness, 0.5),
+        ior: if f.ior.is_finite() && f.ior >= 1.0 { f.ior } else { 1.5 },
+        pbr: true,
+        two_sided: false,
+    }
+}
+
 /// The frame parameters of a picture: the scene's own geometry as the model scene (key `key`),
 /// the camera, the section, the analysis, and the silhouette outlines of the default visual style.
 fn frame(scene: &Scene, cam: &Camera, [width, height]: [u32; 2], key: u64, access: Option<AccessMap>) -> Frame {
@@ -469,12 +498,12 @@ fn frame(scene: &Scene, cam: &Camera, [width, height]: [u32; 2], key: u64, acces
         analysis: analysis_uniform(mode, access.as_ref()),
         analysis_colors: scene.analysis.map_or([0.0; 36], |a| analysis_colors(&a.colors)),
         access,
-        outline: true,
+        outline: scene.look.outline,
         eye: [eye[0], eye[1], eye[2], if cam.fov > 0.0 { 1.0 } else { 0.0 }],
-        ao_radius: 0.0,
+        ao_radius: look_ao(scene),
         ao_samples: crate::view::AO_SAMPLES,
-        sky: [0.0; 4],
-        ssaa: 1.0,
+        sky: if scene.look.studio || scene.look.dark_parts { scene.look.sky() } else { [0.0; 4] },
+        ssaa: look_ssaa(scene),
         hover_tint: [0.0; 3],
         selection_tint: [0.0; 3],
         hatch: scene.part_hatch.map_or_else(Default::default, |c| c.map(|Rgb(r, g, b)| [r, g, b].map(|x| f32::from(x) / 255.0))),
@@ -491,36 +520,62 @@ fn frame(scene: &Scene, cam: &Camera, [width, height]: [u32; 2], key: u64, acces
 /// of its own, carrying its hatch.
 pub fn scene_geometry(scene: &Scene) -> GpuScene {
     let by_part = scene.part_hatch.is_some() && !scene.clip.is_empty();
-    // Per body, its colours' stable entries (by part), and the stable palette they make.
-    let mut own: Vec<HashMap<[u8; 4], PaletteIndex>> = Vec::new();
+    // A finish shows only in the studio, on opaque faces (as the viewport shows it).
+    let studio = scene.look.studio;
+    let finish_of = |m: &SceneMesh, face: Option<u32>| -> Option<Finish> {
+        if !studio || m.glass() {
+            return None;
+        }
+        face.and_then(|f| m.face_finishes.iter().find(|(k, _)| *k == f).map(|(_, x)| *x)).or(m.finish)
+    };
+    // A palette entry: the colour's bytes and the finish's bits (the same colour in two finishes
+    // is two entries).
+    type Key = ([u8; 4], Option<[u32; 3]>);
+    let key = |rgba: [u8; 4], f: Option<Finish>| -> Key { (rgba, f.map(|f| [f.metallic.to_bits(), f.roughness.to_bits(), f.ior.to_bits()])) };
+    // Per body, its colours' stable entries (by part, or where it has a finish), and the stable
+    // palette and materials they make.
+    let mut own: Vec<HashMap<Key, PaletteIndex>> = Vec::new();
     let mut stable: Vec<[u8; 4]> = Vec::new();
+    let mut materials: Vec<Material> = Vec::new();
     let mut hatches: Vec<(PaletteIndex, Hatch)> = Vec::new();
     let c4 = |m: &SceneMesh, c: Rgb| [c.0, c.1, c.2, (m.alpha() * 255.0).round().clamp(0.0, 255.0) as u8];
-    if by_part {
-        for m in &scene.meshes {
-            let mut map = HashMap::new();
-            for c in std::iter::once(m.color).chain(m.face_colors.iter().map(|(_, c)| *c)) {
-                map.entry(c4(m, c)).or_insert_with(|| {
+    for m in &scene.meshes {
+        let mut map = HashMap::new();
+        let finished = finish_of(m, None).is_some() || (studio && !m.glass() && !m.face_finishes.is_empty());
+        if by_part || finished {
+            let face_colour = |f: u32| m.face_colors.iter().find(|(k, _)| *k == f).map_or(m.color, |(_, c)| *c);
+            let looks = std::iter::once((m.color, finish_of(m, None)))
+                .chain(m.face_colors.iter().map(|(f, c)| (*c, finish_of(m, Some(*f)))))
+                .chain(m.face_finishes.iter().map(|(f, _)| (face_colour(*f), finish_of(m, Some(*f)))));
+            for (c, f) in looks {
+                map.entry(key(c4(m, c), f)).or_insert_with(|| {
                     let i = PaletteIndex(u32::try_from(stable.len()).unwrap_or(0));
                     stable.push(c4(m, c));
-                    hatches.push((i, m.hatch));
+                    materials.push(f.map_or_else(Material::default, |f| material(c, f)));
+                    if by_part {
+                        hatches.push((i, m.hatch));
+                    }
                     i
                 });
             }
-            own.push(map);
         }
+        own.push(map);
     }
     let mut palette = Palette::with_stable(stable);
     for (i, h) in hatches {
         palette.set_hatch(i, h);
+    }
+    if materials.iter().any(|m| m.pbr) {
+        palette = palette.with_materials(materials);
     }
     let mut sc = GpuScene::with_palette(palette);
     for (mi, m) in scene.meshes.iter().enumerate() {
         let faces: HashMap<u32, Rgb> = m.face_colors.iter().copied().collect();
         let mesh = &m.mesh;
         for (ti, t) in mesh.triangles.iter().enumerate() {
-            let rgba = c4(m, mesh.tri_face.get(ti).and_then(|f| faces.get(f)).copied().unwrap_or(m.color));
-            let col = match own.get(mi).and_then(|o| o.get(&rgba)) {
+            let face = mesh.tri_face.get(ti).copied();
+            let rgba = c4(m, face.and_then(|f| faces.get(&f)).copied().unwrap_or(m.color));
+            let col = match own.get(mi).and_then(|o| o.get(&key(rgba, finish_of(m, face)))) {
                 Some(i) => *i,
                 None => sc.color(rgba),
             };
@@ -658,6 +713,7 @@ mod tests {
     use super::*;
     use crate::view::{TRI_COLOR_AT, TRI_SIZE};
     use solidcore_tess::Mesh;
+    use solidcraft_viewport::SceneLook;
     use std::sync::Arc;
 
     /// One triangle facing the camera.
@@ -677,20 +733,147 @@ mod tests {
         scene.palette.get(crate::view::PaletteIndex(index))
     }
 
+    /// A sphere of radius 1 at the origin, `n` bands, with its smooth normals.
+    fn sphere(n: u32) -> Arc<Mesh> {
+        let (mut positions, mut normals, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..=n {
+            let v = std::f64::consts::PI * f64::from(i) / f64::from(n);
+            for j in 0..=2 * n {
+                let u = std::f64::consts::PI * f64::from(j) / f64::from(n);
+                let p = Vec3::new(v.sin() * u.cos(), v.sin() * u.sin(), v.cos());
+                positions.push(p);
+                normals.push(p);
+            }
+        }
+        let row = 2 * n + 1;
+        for i in 0..n {
+            for j in 0..2 * n {
+                let (a, b) = (i * row + j, (i + 1) * row + j);
+                triangles.push([a, b, b + 1]);
+                triangles.push([a, b + 1, a + 1]);
+            }
+        }
+        let tri_face = vec![0; triangles.len()];
+        Arc::new(Mesh { positions, normals, triangles, tri_face, ..Default::default() })
+    }
+
+    const STEEL: Finish = Finish { metallic: 1.0, roughness: 0.25, ior: 1.5 };
+
+    /// A finished body in a studio scene gets palette entries of its own that carry its PBR
+    /// material (linear base colour, metallic, roughness), so the shader lights it as the
+    /// viewport lights a PBR look; outside the studio, and on a see-through body, it has none.
+    #[test]
+    fn a_finished_body_carries_its_material_in_the_studio_only() {
+        let metal = SceneMesh { finish: Some(STEEL), ..SceneMesh::solid(sheet(), Rgb(200, 200, 200)) };
+        let studio = SceneLook { studio: true, ..SceneLook::default() };
+        let sc = scene_geometry(&Scene { meshes: vec![metal], look: studio, ..Default::default() });
+        let index = sc.tris.get(TRI_COLOR_AT..TRI_COLOR_AT + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes).unwrap();
+        let m = sc.palette.materials().get(index as usize).copied().unwrap_or_default();
+        assert!(m.pbr && m.metallic == 1.0 && m.roughness == 0.25, "the body's entry is its steel: {m:?}");
+        assert!((m.base[0] - solidcraft_color::srgb::decode8(200) as f32).abs() < 1e-6, "linear base colour: {m:?}");
+        assert_eq!(color(&sc, &sc.tris), Some([200, 200, 200, 255]), "in its own colour");
+        // The plain picture of old: no materials at all.
+        let plain = SceneMesh { finish: Some(STEEL), ..SceneMesh::solid(sheet(), Rgb(200, 200, 200)) };
+        assert!(scene_geometry(&Scene { meshes: vec![plain], ..Default::default() }).palette.materials().iter().all(|m| !m.pbr));
+        // See-through: glass, never a finish.
+        let glass = SceneMesh { finish: Some(STEEL), opacity: 0.4, ..SceneMesh::solid(sheet(), Rgb(200, 200, 200)) };
+        assert!(scene_geometry(&Scene { meshes: vec![glass], look: studio, ..Default::default() }).palette.materials().iter().all(|m| !m.pbr));
+        // A face with a finish of its own, and a body of the same colour without: two entries.
+        let face = SceneMesh { face_finishes: vec![(0, STEEL)], ..SceneMesh::solid(sheet(), Rgb(9, 9, 9)) };
+        let other = SceneMesh::solid(sheet(), Rgb(9, 9, 9));
+        let sc = scene_geometry(&Scene { meshes: vec![face, other], look: studio, ..Default::default() });
+        let entries: Vec<u32> = sc
+            .tris
+            .chunks(TRI_SIZE)
+            .step_by(3)
+            .filter_map(|t| t.get(TRI_COLOR_AT..TRI_COLOR_AT + 4)?.try_into().ok().map(u32::from_le_bytes))
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_ne!(entries[0], entries[1], "the finished face and the plain body do not share an entry");
+        assert!(sc.palette.materials().get(entries[0] as usize).is_some_and(|m| m.pbr && m.metallic == 1.0));
+    }
+
+    /// The look's switches reach the frame: the studio's sky word, occlusion, outline and
+    /// supersampling; the default look is the picture of old.
+    #[test]
+    fn the_scene_look_sets_the_frame() {
+        let old = frame(&Scene::default(), &Camera::default(), [32, 24], 1, None);
+        assert_eq!((old.sky, old.ao_radius, old.outline, old.ssaa), ([0.0; 4], 0.0, true, 1.0));
+        let look = SceneLook { studio: true, dark_parts: false, up: Vec3::Y, ao_radius: 25.0, outline: false, ssaa: 2.0 };
+        let f = frame(&Scene { look, ..Default::default() }, &Camera::default(), [32, 24], 1, None);
+        assert_eq!((f.sky, f.ao_radius, f.outline, f.ssaa), ([0.0, 1.0, 0.0, 2.0], 25.0, false, 2.0));
+        // Hostile values draw as plainly as they can, never fail.
+        let bad = SceneLook { up: Vec3::ZERO, ao_radius: f32::NAN, ssaa: f32::INFINITY, ..look };
+        let f = frame(&Scene { look: bad, ..Default::default() }, &Camera::default(), [32, 24], 1, None);
+        assert_eq!((f.sky, f.ao_radius, f.ssaa), ([0.0, 0.0, 1.0, 2.0], 0.0, 1.0));
+    }
+
+    /// A picture in the studio shows what the window shows with material finish on: a metal
+    /// sphere reflects the studio (light and dark bands across it, unlike the soft gradient of
+    /// the key light), a metal differs from a satin paint, supersampling blends the outline into
+    /// the background, and occlusion darkens where a sphere sits on a floor (on this machine's
+    /// GPU, skipped without one).
+    #[test]
+    fn studio_pictures_show_metal_occlusion_and_smooth_edges() {
+        let Ok(capturer) = Capturer::headless(crate::test_env::policy()) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let mut cam = Camera::default();
+        cam.target = Vec3::ZERO;
+        cam.distance = 6.0;
+        let (w, h) = (96, 96);
+        let picture =
+            |meshes: Vec<SceneMesh>, look: SceneLook| capturer.rgba(&Scene { meshes, look, radius: 4.0, ..Default::default() }, &cam, w, h).unwrap();
+        let grey = Rgb(190, 192, 196);
+        let ball = |finish: Option<Finish>| SceneMesh { finish, ..SceneMesh::solid(sphere(48), grey) };
+        let studio = SceneLook { studio: true, outline: false, ..SceneLook::default() };
+        // The middle of the picture: the sphere's face.
+        let centre = |img: &[u8]| -> Vec<f32> {
+            let mut v = Vec::new();
+            for y in h / 3..2 * h / 3 {
+                for x in w / 3..2 * w / 3 {
+                    let i = ((y * w + x) * 4) as usize;
+                    v.push(img[i..i + 3].iter().map(|&c| f32::from(c)).sum::<f32>() / 3.0);
+                }
+            }
+            v
+        };
+        let spread = |v: &[f32]| v.iter().copied().fold(f32::MIN, f32::max) - v.iter().copied().fold(f32::MAX, f32::min);
+        let diff = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32;
+        let old = centre(&picture(vec![ball(Some(STEEL))], SceneLook::default()));
+        let metal = centre(&picture(vec![ball(Some(STEEL))], studio));
+        let satin = centre(&picture(vec![ball(None)], studio));
+        assert!(diff(&old, &metal) > 8.0, "the studio lights the metal, not the key light: {}", diff(&old, &metal));
+        assert!(diff(&metal, &satin) > 8.0, "a metal is not a satin paint: {}", diff(&metal, &satin));
+        assert!(spread(&metal) > spread(&old), "the metal reflects the studio's light and dark: {} vs {}", spread(&metal), spread(&old));
+        // Supersampled: the sphere's outline blends into the background.
+        let colours = |img: &[u8]| img.chunks(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len();
+        let one = picture(vec![ball(None)], studio);
+        let two = picture(vec![ball(None)], SceneLook { ssaa: 2.0, ..studio });
+        if capturer.samples() == 1 {
+            assert!(colours(&two) > colours(&one), "supersampling blends the edges: {} vs {} colours", colours(&two), colours(&one));
+        }
+        // A floor under the sphere: darker beside where it touches with occlusion on.
+        let floor = Arc::new(Mesh {
+            positions: vec![Vec3::new(-3.0, -3.0, -1.0), Vec3::new(3.0, -3.0, -1.0), Vec3::new(3.0, 3.0, -1.0), Vec3::new(-3.0, 3.0, -1.0)],
+            normals: vec![Vec3::Z; 4],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            tri_face: vec![0, 0],
+            ..Default::default()
+        });
+        let scene = |ao: f32| picture(vec![ball(None), SceneMesh::solid(floor.clone(), grey)], SceneLook { ao_radius: ao, ..studio });
+        let (bare, occluded) = (scene(0.0), scene(0.8));
+        let total = |img: &[u8]| img.chunks(4).map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
+        assert!(total(&occluded) < total(&bare), "occlusion darkens the floor beside the sphere");
+    }
+
     /// A body the design draws see-through goes into the scene's glass, at its own alpha, and
     /// not among the solid triangles: that is how the viewport draws glass, and it is why a
     /// headless picture of a translucent target shows the tool inside it.
     #[test]
     fn a_see_through_body_is_glass_at_its_own_alpha_and_a_solid_one_is_not() {
-        let mesh = |opacity: f32| SceneMesh {
-            mesh: sheet(),
-            color: Rgb(200, 30, 30),
-            face_colors: Vec::new(),
-            opacity,
-            closed: true,
-            hatch: Default::default(),
-            values: None,
-        };
+        let mesh = |opacity: f32| SceneMesh { opacity, ..SceneMesh::solid(sheet(), Rgb(200, 30, 30)) };
         let geometry = |opacity: f32| scene_geometry(&Scene { meshes: vec![mesh(opacity)], ..Default::default() });
 
         let solid = geometry(1.0);
@@ -865,15 +1048,7 @@ mod tests {
     /// painting one face does not make the body solid again.
     #[test]
     fn a_painted_face_keeps_its_bodys_opacity() {
-        let mesh = SceneMesh {
-            mesh: sheet(),
-            color: Rgb(200, 30, 30),
-            face_colors: vec![(0, Rgb(0, 255, 0))],
-            opacity: 0.5,
-            closed: true,
-            hatch: Default::default(),
-            values: None,
-        };
+        let mesh = SceneMesh { face_colors: vec![(0, Rgb(0, 255, 0))], opacity: 0.5, ..SceneMesh::solid(sheet(), Rgb(200, 30, 30)) };
         let sc = scene_geometry(&Scene { meshes: vec![mesh], ..Default::default() });
         assert_eq!(sc.tris.len(), 0);
         assert_eq!(color(&sc, &sc.glass), Some([0, 255, 0, 128]), "the face's own colour at the body's alpha");

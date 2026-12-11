@@ -518,7 +518,7 @@ pub(crate) fn scene_bounds(app: &SolveApp) -> solidcraft_engine::geom::Aabb3 {
 
 /// The ambient occlusion radius (0: off): 4% of what the frame draws, the box the depth range uses,
 /// so a preview in an empty design has its own. Nothing to draw has no occlusion (#9327).
-fn ao_radius(app: &SolveApp) -> f32 {
+pub(crate) fn ao_radius(app: &SolveApp) -> f32 {
     let size = scene_bounds(app).diagonal();
     if crate::safe_graphics::ambient_occlusion(app) && app.ui.visual_style != 2 && size > 0.0 { (size * 0.04).clamp(1e-4, 1e6) as f32 } else { 0.0 }
 }

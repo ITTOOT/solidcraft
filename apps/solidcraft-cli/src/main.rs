@@ -864,7 +864,7 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
         Some(cam) => cam,
         None => solidcraft_engine::view::home_camera(&s).map_err(|e| e.to_string())?,
     };
-    let guides = Guides { grid: !args.iter().any(|a| a == "--no-grid"), axes: !args.iter().any(|a| a == "--no-axes") };
+    let guides = Guides { grid: !args.iter().any(|a| a == "--no-grid"), axes: !args.iter().any(|a| a == "--no-axes"), edges: true };
     let scene = solidcraft_engine::view::scene_with_guides(&s, &cam, &s.section, guides).map_err(|e| e.to_string())?;
     let png = solidcraft_engine::capture::png(&scene, &cam, w, h)?;
     std::fs::write(out, &png.bytes).map_err(|e| format!("{out}: {e}"))?;
