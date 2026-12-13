@@ -83,6 +83,19 @@ fn the_generated_file_reads() {
             assert!(s.vessel(&l.from).is_some() || s.is_source(&l.from), "line {} from {}", l.id, l.from);
             assert!(l.to == EFFLUENT || s.vessel(&l.to).is_some(), "line {} to {}", l.id, l.to);
         }
+        // the model's settings: every part has a point; the line's tanks are parts of the model too (the line design), and a part the
+        // user may operate that the PLC has a fault slot for says what the PLC commands it with
+        if !s.data.tags.model.is_empty() {
+            for m in &s.data.tags.model {
+                assert!(m.at.len() == 3 && m.at.iter().all(|x| x.is_finite()), "{} has no point", m.tag);
+            }
+            for v in s.data.vessels.iter().filter(|v| v.kind == "line") {
+                assert!(s.model_part(&v.tag).is_some(), "line tank {} is not a part of the model", v.tag);
+            }
+            for f in s.data.faults.iter().filter(|f| s.model_part(&f.slot.tag).is_some_and(|m| m.allow_activation)) {
+                assert!(!f.cmd.is_empty(), "{} can be operated but has no PLC command to read", f.slot.tag);
+            }
+        }
     }
 }
 

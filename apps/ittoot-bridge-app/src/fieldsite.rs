@@ -57,6 +57,8 @@ pub struct Field {
     tag_stats: TagStats,
     /// Solidcraft has no live tags (an older build): not asked again.
     tags_off: bool,
+    /// The tags an earlier run left on the model (live tags are not saved, but outlive the run that set them) are cleared once, first.
+    tags_cleared: bool,
     /// The item last clicked in the model (a vessel or a unit).
     pub selected_item: Option<String>,
     pub scenarios: Scenarios,
@@ -158,6 +160,7 @@ impl Field {
         };
         let mut f = Field {
             tags_sent: BTreeMap::new(),
+            tags_cleared: false,
             tag_stats: TagStats::default(),
             tags_off: false,
             selected_item: None,
@@ -657,8 +660,29 @@ impl Field {
             })
             .collect();
         let changed: Vec<Json> = all.iter().filter(|(id, j)| self.tags_sent.get(id) != Some(j)).map(|(_, j)| j.clone()).collect();
-        if changed.is_empty() {
+        // a tag the site no longer has (equipment given back to the PLC, a fault cleared) comes off the model
+        let gone: Vec<String> = self.tags_sent.keys().filter(|id| !all.iter().any(|(a, _)| a == *id)).cloned().collect();
+        if changed.is_empty() && gone.is_empty() {
             return;
+        }
+        let Some(c) = self.sc.as_mut() else { return };
+        if !self.tags_cleared {
+            match exec(c, "live.tag.clear", json!({})) {
+                Ok(_) => self.tags_cleared = true,
+                Err(e) => self.note(format!("live tags: {e}")),
+            }
+        }
+        let Some(c) = self.sc.as_mut() else { return };
+        if !gone.is_empty() {
+            match exec(c, "live.tag.clear", json!({"ids": gone})) {
+                Ok(_) => gone.iter().for_each(|id| {
+                    self.tags_sent.remove(id);
+                }),
+                Err(e) => self.note(format!("live tags: {e}")),
+            }
+            if changed.is_empty() {
+                return;
+            }
         }
         let Some(c) = self.sc.as_mut() else { return };
         match exec(c, "live.tag.set", json!({"tags": changed})) {
