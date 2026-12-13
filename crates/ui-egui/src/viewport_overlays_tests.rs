@@ -2922,3 +2922,167 @@ fn note_callouts_are_screen_facing_and_follow_the_anchor() {
     h.settle();
     assert!(shot(&h).is_empty());
 }
+
+/// Live tags: a dark chip at the projected anchor with an edge in the state's colour (red only for an alarm); not in the document.
+#[test]
+fn live_tags_are_screen_facing_chips_coloured_by_state() {
+    fn shot(h: &Harness) -> Vec<DrawnLiveTag> {
+        let proj = display_proj(&h.app);
+        let mut out = Vec::new();
+        draw(&h.ctx, |ui| out = live_tag_chips(&h.app, ui.painter(), &proj));
+        out
+    }
+    let mut h = Harness::new();
+    h.app
+        .run("live.tag.set", json!({"tags": [{"id": "TT-T8", "point": [10.0, 5.0, 20.0], "text": "TT-T8 62.4 C", "state": "ok"}, {"id": "PT-1", "point": [0.0, 0.0, 0.0], "text": "PT-1 9.9 bar", "state": "alarm"}]}))
+        .unwrap();
+    h.settle();
+    let first = shot(&h);
+    assert_eq!(first.len(), 2);
+    let t = Tokens::get();
+    let ok = first.iter().find(|c| c.text.starts_with("TT-T8")).expect("TT-T8 drawn");
+    let alarm = first.iter().find(|c| c.text.starts_with("PT-1")).expect("PT-1 drawn");
+    assert_eq!(ok.edge, t.agent_ok);
+    assert_eq!(alarm.edge, t.error);
+    assert!(ok.rect.width() > 0.0 && ok.rect.bottom() < ok.anchor.y, "the chip stands above its anchor");
+    assert!(h.app.session.doc.notes.is_empty());
+    h.call("ui.view", json!({"view": "front"}));
+    h.settle();
+    let second = shot(&h);
+    let moved = second.iter().find(|c| c.text.starts_with("TT-T8")).expect("still drawn");
+    assert_ne!(moved.anchor, ok.anchor, "the anchor follows the model as it turns");
+    h.app.run("live.tag.clear", json!({})).unwrap();
+    h.settle();
+    assert!(shot(&h).is_empty());
+}
+
+#[test]
+fn live_tags_never_cover_each_other() {
+    let chip = |x: f32, y: f32| DrawnLiveTag {
+        id: String::new(),
+        anchor: pos2(x, y),
+        rect: Rect::from_min_size(pos2(x - 60.0, y - 30.0), vec2(120.0, 20.0)),
+        text: String::new(),
+        edge: Color32::WHITE,
+    };
+    // a row of anchors close together (a line of tanks seen from the end), and one far away that must not move
+    let mut chips: Vec<DrawnLiveTag> = (0..12).map(|k| chip(400.0 + k as f32 * 9.0, 300.0 + k as f32 * 4.0)).collect();
+    chips.push(chip(900.0, 300.0));
+    let far = chips[12].rect;
+    let view = Rect::from_min_max(pos2(0.0, 0.0), pos2(1600.0, 1000.0));
+    spread_live_tag_chips(&mut chips, view, &[]);
+    for (i, a) in chips.iter().enumerate() {
+        for b in chips.iter().skip(i + 1) {
+            assert!(!a.rect.intersects(b.rect), "chips cover each other: {:?} {:?}", a.rect, b.rect);
+        }
+        assert!(a.rect.bottom() < a.anchor.y, "every chip stays above its anchor");
+    }
+    assert_eq!(chips[12].rect, far, "a chip with room keeps its place");
+    // a chip whose component sits at a side of the view slides in: none of its text is cut off
+    let mut edge = vec![chip(10.0, 400.0), chip(1595.0, 600.0)];
+    spread_live_tag_chips(&mut edge, view, &[]);
+    for c in &edge {
+        assert!(view.contains_rect(c.rect), "a chip at a side of the view is cut off: {:?}", c.rect);
+    }
+    // hostile sizes do not hang or panic
+    let mut odd = vec![chip(f32::NAN, 0.0), chip(0.0, f32::INFINITY), chip(0.0, 0.0)];
+    spread_live_tag_chips(&mut odd, view, &[Rect::NOTHING]);
+}
+
+#[test]
+fn live_tags_never_go_under_a_panel() {
+    let chip = |x: f32, y: f32| DrawnLiveTag {
+        id: String::new(),
+        anchor: pos2(x, y),
+        rect: Rect::from_min_size(pos2(x - 60.0, y - 30.0), vec2(120.0, 20.0)),
+        text: String::new(),
+        edge: Color32::WHITE,
+    };
+    // a ribbon across the top of the view and a tight row of tanks just under it: the stack cannot rise, so chips drop below
+    let view = Rect::from_min_max(pos2(0.0, 0.0), pos2(1600.0, 1000.0));
+    let ribbon = Rect::from_min_max(pos2(0.0, 0.0), pos2(1600.0, 160.0));
+    let mut chips: Vec<DrawnLiveTag> = (0..10).map(|k| chip(500.0 + k as f32 * 6.0, 260.0 + k as f32 * 2.0)).collect();
+    spread_live_tag_chips(&mut chips, view, &[ribbon]);
+    for (i, a) in chips.iter().enumerate() {
+        assert!(!a.rect.intersects(ribbon), "a chip went under the ribbon: {:?}", a.rect);
+        assert!(view.contains_rect(a.rect), "a chip left the view: {:?}", a.rect);
+        for b in chips.iter().skip(i + 1) {
+            assert!(!a.rect.intersects(b.rect), "chips cover each other: {:?} {:?}", a.rect, b.rect);
+        }
+    }
+    assert!(chips.iter().any(|c| c.rect.top() > c.anchor.y), "the chips with no room above went below their anchor");
+}
+
+/// A live tag shows only its short chip; a click on the chip opens its panel (not a pick of the model behind it), another click shuts it.
+#[test]
+fn a_click_on_a_live_tag_chip_opens_its_panel_and_a_second_shuts_it() {
+    fn shot(h: &Harness) -> Vec<DrawnLiveTag> {
+        let proj = display_proj(&h.app);
+        let mut out = Vec::new();
+        draw(&h.ctx, |ui| out = live_tag_chips(&h.app, ui.painter(), &proj));
+        out
+    }
+    let mut h = Harness::new();
+    let rows = json!([{"label": "TT-T12 temperature", "value": "88.6 C", "state": "alarm", "percent": 88.6, "note": "H 80  HH 85"}, {"label": "level", "value": "60 %", "percent": 60.0}]);
+    h.app
+        .run("live.tag.set", json!({"tags": [{"id": "T12", "point": [0.0, 0.0, 0.0], "text": "T12 88.6 C", "state": "alarm", "title": "T12 nickel tank", "rows": rows}]}))
+        .unwrap();
+    h.settle();
+    let chips = shot(&h);
+    let chip = chips.iter().find(|c| c.id == "T12").expect("T12 drawn");
+    assert_eq!(chip.text, "T12 88.6 C", "the chip carries only the short text");
+    assert!(h.app.viewport.live_tag_open.is_none());
+    let c = chip.rect.center();
+    h.call("ui.click", json!({"x": c.x, "y": c.y}));
+    h.settle();
+    assert_eq!(h.app.viewport.live_tag_open.as_deref(), Some("T12"), "the click opened the panel");
+    assert!(h.app.session.selection.is_empty(), "the click did not pick the model behind the chip");
+    // a click on the open panel keeps it open and picks nothing; its close box shuts it
+    let panel = h.app.viewport.live_tag_hits.panel.expect("the panel is drawn");
+    let close = h.app.viewport.live_tag_hits.close.expect("the panel has a close box");
+    assert!(!panel.intersects(chip.rect), "the panel does not cover its chip");
+    let inside = pos2(panel.left() + 20.0, panel.bottom() - 10.0);
+    h.call("ui.click", json!({"x": inside.x, "y": inside.y}));
+    h.settle();
+    assert_eq!(h.app.viewport.live_tag_open.as_deref(), Some("T12"), "a click on the panel kept it open");
+    assert!(h.app.session.selection.is_empty());
+    h.call("ui.click", json!({"x": close.center().x, "y": close.center().y}));
+    h.settle();
+    assert!(h.app.viewport.live_tag_open.is_none(), "the close box shut it");
+    h.call("ui.click", json!({"x": c.x, "y": c.y}));
+    h.settle();
+    assert_eq!(h.app.viewport.live_tag_open.as_deref(), Some("T12"), "open again");
+    h.call("ui.click", json!({"x": c.x, "y": c.y}));
+    h.settle();
+    assert!(h.app.viewport.live_tag_open.is_none(), "a second click on the chip shut it");
+    // a panel whose tag is taken away closes
+    h.call("ui.click", json!({"x": c.x, "y": c.y}));
+    h.settle();
+    h.app.run("live.tag.clear", json!({})).unwrap();
+    h.settle();
+    assert!(h.app.viewport.live_tag_open.is_none());
+}
+
+#[test]
+fn a_live_tag_panel_opens_beside_its_chip_inside_the_view_and_clear_of_the_window_panels() {
+    let view = Rect::from_min_max(pos2(0.0, 0.0), pos2(1600.0, 1000.0));
+    let ribbon = Rect::from_min_max(pos2(0.0, 0.0), pos2(1600.0, 160.0));
+    let size = vec2(290.0, 220.0);
+    // room on the right: the panel sits right of the chip, level with it
+    let chip = Rect::from_min_size(pos2(600.0, 400.0), vec2(110.0, 20.0));
+    let p = live_tag_panel_rect(chip, size, view, &[ribbon], &[]);
+    assert!(p.left() > chip.right() && (p.top() - chip.top()).abs() < 1.0, "{p:?}");
+    // at the right edge it goes left; under the ribbon it is moved down; it never covers its own chip
+    for chip in [Rect::from_min_size(pos2(1480.0, 400.0), vec2(110.0, 20.0)), Rect::from_min_size(pos2(700.0, 165.0), vec2(110.0, 20.0))] {
+        let p = live_tag_panel_rect(chip, size, view, &[ribbon], &[]);
+        assert!(view.contains_rect(p), "{p:?}");
+        assert!(!p.intersects(ribbon), "{p:?}");
+        assert!(!p.intersects(chip), "{p:?}");
+    }
+    // of the places that fit, the one covering the fewest other chips
+    let others: Vec<Rect> = (0..6).map(|k| Rect::from_min_size(pos2(730.0 + k as f32 * 40.0, 400.0), vec2(30.0, 20.0))).collect();
+    let p = live_tag_panel_rect(chip, size, view, &[ribbon], &others);
+    assert!(others.iter().all(|o| !o.intersects(p)), "{p:?}");
+    // hostile sizes do not panic
+    let _ = live_tag_panel_rect(chip, vec2(f32::NAN, 5000.0), view, &[ribbon, Rect::NOTHING], &others);
+}

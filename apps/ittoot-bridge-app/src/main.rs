@@ -3,6 +3,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod condpage;
 mod designpage;
 mod engpage;
 mod fieldsite;
@@ -49,6 +50,7 @@ pub enum Page {
     Hmi,
     Physics,
     Live,
+    Conditions,
 }
 
 impl Page {
@@ -66,6 +68,7 @@ impl Page {
         (Page::Hmi, "HMI", "hmi"),
         (Page::Physics, "Physics", "physics"),
         (Page::Live, "Live", "live"),
+        (Page::Conditions, "Conditions", "conditions"),
     ];
 }
 
@@ -892,7 +895,7 @@ fn main() -> eframe::Result {
     app.autorun = u8::from(args.iter().any(|a| a == "--go"));
     if let Some(site) = arg(&args, "--site") {
         let port = arg(&args, "--site-solidcraft").and_then(|p| p.parse::<u16>().ok());
-        let opts = fieldsite::FieldOptions { write: args.iter().any(|a| a == "--site-write"), solidcraft: port, build: port.is_some() && !args.iter().any(|a| a == "--site-no-build"), ..Default::default() };
+        let opts = fieldsite::FieldOptions { write: args.iter().any(|a| a == "--site-write"), solidcraft: port, build: port.is_some() && !args.iter().any(|a| a == "--site-no-build"), scenarios: arg(&args, "--site-scenarios"), ..Default::default() };
         app.field = Some(fieldsite::spawn(site, opts));
     }
     app.demo_on = args.iter().any(|a| a == "--cycle");

@@ -132,6 +132,7 @@ impl App {
             Page::Hmi => self.page_hmi(ui),
             Page::Physics => self.page_physics(ui),
             Page::Live => self.page_live(ui),
+            Page::Conditions => self.page_conditions(ui),
         });
     }
 

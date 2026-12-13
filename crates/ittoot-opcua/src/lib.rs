@@ -251,6 +251,53 @@ impl PlcDriver for OpcUaDriver {
     }
 }
 
+impl OpcUaDriver {
+    /// Write many values in two round trips (one read for the types the PLC holds, one write), for a caller that writes a block of values
+    /// each step. Returns, per value, `None` when it was written or why not.
+    pub fn write_many(&mut self, values: &[(String, Value)]) -> Result<Vec<Option<String>>> {
+        let Some(link) = &self.link else { return Err(Error::NotConnected("OPC UA".into())) };
+        if values.is_empty() {
+            return Ok(Vec::new());
+        }
+        let nodes: Vec<NodeId> = values.iter().map(|(k, _)| node_id_for(k, link.namespace)).collect();
+        let session = link.session.clone();
+        let timeout = self.cfg.timeout;
+        let wanted: Vec<Value> = values.iter().map(|(_, v)| v.clone()).collect();
+        let outcome = self.rt.block_on(async move {
+            let ids: Vec<ReadValueId> = nodes.iter().map(|n| ReadValueId { node_id: n.clone(), attribute_id: AttributeId::Value as u32, ..Default::default() }).collect();
+            let current = tokio::time::timeout(timeout, session.read(&ids, TimestampsToReturn::Neither, 0.0))
+                .await
+                .map_err(|_| "read timed out".to_string())?
+                .map_err(|e| e.to_string())?;
+            let mut why: Vec<Option<String>> = vec![None; nodes.len()];
+            let mut writes = Vec::new();
+            let mut at = Vec::new();
+            for (i, (node, value)) in nodes.into_iter().zip(wanted.iter()).enumerate() {
+                let existing = current.get(i).and_then(|d| d.value.clone());
+                match existing.as_ref().and_then(|e| like(e, value)) {
+                    Some(variant) => {
+                        writes.push(WriteValue { node_id: node, attribute_id: AttributeId::Value as u32, value: variant.into(), ..Default::default() });
+                        at.push(i);
+                    }
+                    None => why[i] = Some(format!("{value:?} does not fit the type the PLC holds ({existing:?})")),
+                }
+            }
+            if !writes.is_empty() {
+                let codes = tokio::time::timeout(timeout, session.write(&writes)).await.map_err(|_| "write timed out".to_string())?.map_err(|e| e.to_string())?;
+                for (k, i) in at.into_iter().enumerate() {
+                    match codes.get(k) {
+                        Some(c) if c.is_good() => {}
+                        Some(c) => why[i] = Some(format!("the PLC refused the write: {c}")),
+                        None => why[i] = Some("no answer to the write".to_string()),
+                    }
+                }
+            }
+            Ok::<_, String>(why)
+        });
+        outcome.map_err(Error::Invalid)
+    }
+}
+
 impl Drop for OpcUaDriver {
     fn drop(&mut self) {
         self.disconnect();

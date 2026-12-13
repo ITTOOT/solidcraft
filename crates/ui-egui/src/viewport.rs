@@ -334,6 +334,35 @@ pub struct ViewportState {
     /// something over the view, which takes the tap.
     pub(crate) layer: Option<egui::LayerId>,
     pub(crate) axes: Option<Rect>,
+    /// The live tag whose panel is open (a click on its chip opens it, another click or its close box shuts it).
+    pub(crate) live_tag_open: Option<String>,
+    /// Where the live tags were drawn last frame (screen space): the chips by id, and the open panel with its close box. The view's own
+    /// click reads them before it picks the model, so a click on a tag never selects what is behind it.
+    pub(crate) live_tag_hits: LiveTagHits,
+}
+
+/// Where the live tags were drawn (see [`ViewportState::live_tag_hits`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LiveTagHits {
+    pub chips: Vec<(String, Rect)>,
+    pub panel: Option<Rect>,
+    pub close: Option<Rect>,
+}
+
+/// A click at `p` on a live tag: on a chip it opens that tag's panel (or shuts it when open), on the close box it shuts the panel, on the
+/// panel it does nothing. Returns whether the click was on a tag (then the model behind is not picked).
+pub(crate) fn live_tag_click(app: &mut SolveApp, p: Pos2) -> bool {
+    let hits = &app.viewport.live_tag_hits;
+    if hits.close.is_some_and(|r| r.contains(p)) {
+        app.viewport.live_tag_open = None;
+        return true;
+    }
+    if hits.panel.is_some_and(|r| r.contains(p)) {
+        return true;
+    }
+    let Some(id) = hits.chips.iter().rev().find(|(_, r)| r.contains(p)).map(|(id, _)| id.clone()) else { return false };
+    app.viewport.live_tag_open = if app.viewport.live_tag_open.as_deref() == Some(id.as_str()) { None } else { Some(id) };
+    true
 }
 
 /// Something under the cursor. The control channel reports it in the selection's own form
@@ -6666,7 +6695,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             dialog.restore_value_focus = true;
         }
         if resp.clicked() && !held && !reference_pick && !joint_handle_pointer && !app.viewport.draw_drag_handled {
-            if crate::browser_canvas::click(app, &proj, p) {
+            if live_tag_click(app, p) {
+                // A live tag's chip opens or shuts its panel; its panel keeps the click.
+            } else if crate::browser_canvas::click(app, &proj, p) {
                 // Calibrate Canvas: the click sets Point A or B on the image (#9108).
             } else if app.tool.is_some() {
                 crate::tools::on_click(app, &proj, p, mods.shift);
@@ -7140,6 +7171,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::browser::dims_overlay(app, &painter, &proj);
     paint_device_pivot(app, &painter, &proj);
     draw_notes(app, &painter, &proj);
+    draw_live_tags(app, ui, &painter, &proj);
     crate::dim_view::show(app, ui, &painter, &proj);
     crate::sketch_text_handles::show(app, ui, &painter, &proj, hover);
     crate::sketch3d::show(app, &painter, &proj);
@@ -8660,6 +8692,272 @@ fn draw_notes(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         painter.rect_filled(note.text_rect, 4.0, t.panel);
         painter.rect_stroke(note.text_rect, 4.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
         painter.text(note.text_rect.min + vec2(6.0, 4.0), Align2::LEFT_TOP, &note.text, FontId::proportional(t.font_small), t.text);
+    }
+}
+
+/// Live tags (`live.tag.set`): the small value tags a live program (a digital twin) hangs on the model, drawn as a dark chip with
+/// white text and an edge in the colour of the value's state: green ok, amber warning, red only for an alarm or a fault. Like a
+/// note, a tag is laid out in screen space at its anchor's projection, so it faces the camera; it is not part of the document.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DrawnLiveTag {
+    pub id: String,
+    pub anchor: Pos2,
+    pub rect: Rect,
+    pub text: String,
+    pub edge: Color32,
+}
+
+/// The edge colour of a live tag's state.
+pub(crate) fn live_tag_edge(state: solidcraft_engine::schema::live_tags::LiveTagState, t: &Tokens) -> Color32 {
+    use solidcraft_engine::schema::live_tags::LiveTagState as S;
+    match state {
+        S::Info => t.text_dim,
+        S::Ok => t.agent_ok,
+        S::Warning => t.warning,
+        S::Alarm => t.error,
+    }
+}
+
+/// The gap kept between two live tag chips.
+const LIVE_TAG_GAP: f32 = 2.0;
+
+/// Lay live tag chips out so that none covers another and none lies under a panel of the window (nothing hidden): the chip lowest on
+/// the screen goes first, each chip rises above every chip or panel it would touch; a chip that would then leave the view or go under a
+/// panel drops below its anchor instead, under every chip or panel it would touch. Its stem still runs to its anchor.
+pub(crate) fn spread_live_tag_chips(chips: &mut [DrawnLiveTag], view: Rect, panels: &[Rect]) {
+    // a chip is centred on its anchor: near a side of the view it slides along, so all of its text is seen (its dotted line still reaches it)
+    for c in chips.iter_mut() {
+        let dx = (view.left() - c.rect.left()).max(0.0) + (view.right() - c.rect.right()).min(0.0);
+        if dx.is_finite() && c.rect.width() <= view.width() {
+            c.rect = c.rect.translate(vec2(dx, 0.0));
+        }
+    }
+    let mut order: Vec<usize> = (0..chips.len()).collect();
+    order.sort_by(|&a, &b| chips[b].rect.bottom().total_cmp(&chips[a].rect.bottom()).then(chips[a].anchor.x.total_cmp(&chips[b].anchor.x)));
+    let mut placed: Vec<Rect> = panels.iter().copied().filter(|p| p.is_positive()).collect();
+    // closer than the gap (two chips placed exactly a gap apart do not touch: `intersects` counts shared edges)
+    let touching = |placed: &[Rect], r: Rect| -> Vec<Rect> {
+        placed.iter().copied().filter(|p| p.expand(LIVE_TAG_GAP * 0.45).intersects(r.expand(LIVE_TAG_GAP * 0.45))).collect()
+    };
+    let clear = |placed: &[Rect], r: Rect| view.contains_rect(r) && touching(placed, r).is_empty();
+    for i in order {
+        let start = chips[i].rect;
+        // each pass moves the chip past the chips it touches; at most one pass per placed chip, so it ends
+        let mut up = start;
+        for _ in 0..=placed.len() {
+            match touching(&placed, up).iter().map(|p| p.top()).reduce(f32::min) {
+                Some(top) => up = up.translate(vec2(0.0, top - LIVE_TAG_GAP - up.bottom())),
+                None => break,
+            }
+        }
+        let r = if clear(&placed, up) {
+            up
+        } else {
+            let mut down = start.translate(vec2(0.0, 2.0 * (chips[i].anchor.y - start.center().y)));
+            for _ in 0..=placed.len() {
+                match touching(&placed, down).iter().map(|p| p.bottom()).reduce(f32::max) {
+                    Some(bottom) => down = down.translate(vec2(0.0, bottom + LIVE_TAG_GAP - down.top())),
+                    None => break,
+                }
+            }
+            if clear(&placed, down) {
+                down
+            } else {
+                // no clear place: it stays in the view, just under its top edge, rather than leaving it
+                up.translate(vec2(0.0, (view.top() - up.top()).max(0.0)))
+            }
+        };
+        chips[i].rect = r;
+        placed.push(r);
+    }
+}
+
+/// Where the live tags are drawn this frame (screen space): above their anchor, centred on it, spread so that none covers another.
+pub(crate) fn live_tag_chips(app: &SolveApp, painter: &egui::Painter, proj: &Proj) -> Vec<DrawnLiveTag> {
+    if app.session.active_sketch.is_some() {
+        return Vec::new();
+    }
+    let t = Tokens::get();
+    let view = crate::shell::content_rect(app, painter.clip_rect());
+    let panels = live_tag_panels(app);
+    let tags = solidcraft_engine::cmd::live_tags::lock(&app.session.live_tags);
+    let mut chips = tags
+        .values()
+        .filter_map(|tag| {
+            let anchor = proj.to_screen(Vec3::new(tag.anchor[0], tag.anchor[1], tag.anchor[2]))?;
+            // what the tag measures is out of sight (off the view, or under a panel of the window): so is its tag
+            if !view.contains(anchor) || panels.iter().any(|p| p.contains(anchor)) {
+                return None;
+            }
+            let galley = painter.layout(tag.text.clone(), FontId::proportional(t.font_small), t.on_accent, 220.0);
+            let size = galley.size() + vec2(14.0, 6.0);
+            let rect = Rect::from_min_size(anchor - vec2(size.x / 2.0, size.y + 10.0), size);
+            Some(DrawnLiveTag { id: tag.id.clone(), anchor, rect, text: tag.text.clone(), edge: live_tag_edge(tag.state, &t) })
+        })
+        .collect::<Vec<_>>();
+    spread_live_tag_chips(&mut chips, view, &panels);
+    chips
+}
+
+/// The panels of the window that cover the viewport's edges (the ribbon, the browser, the view cube): no chip or panel goes under them.
+fn live_tag_panels(app: &SolveApp) -> Vec<Rect> {
+    let mut panels = crate::shell::covered_rects(app);
+    if let Some(layout) = &app.viewport.layout {
+        panels.extend([layout.navigation, layout.axis_view]);
+    }
+    panels
+}
+
+/// The width of a live tag's panel.
+const LIVE_TAG_PANEL_WIDTH: f32 = 290.0;
+
+/// Where the panel of a clicked live tag goes: beside its chip (right, left, below, above), moved inside the view; of the places clear of
+/// the window's panels, the one that covers the fewest other chips.
+pub(crate) fn live_tag_panel_rect(chip: Rect, size: egui::Vec2, view: Rect, panels: &[Rect], chips: &[Rect]) -> Rect {
+    let gap = 6.0;
+    let fit = |r: Rect| {
+        let dx =
+            if r.width() >= view.width() { view.left() - r.left() } else { (view.left() - r.left()).max(0.0) + (view.right() - r.right()).min(0.0) };
+        let dy =
+            if r.height() >= view.height() { view.top() - r.top() } else { (view.top() - r.top()).max(0.0) + (view.bottom() - r.bottom()).min(0.0) };
+        if dx.is_finite() && dy.is_finite() { r.translate(vec2(dx, dy)) } else { r }
+    };
+    let places = [
+        Rect::from_min_size(pos2(chip.right() + gap, chip.top()), size),
+        Rect::from_min_size(pos2(chip.left() - gap - size.x, chip.top()), size),
+        Rect::from_min_size(pos2(chip.left(), chip.bottom() + gap), size),
+        Rect::from_min_size(pos2(chip.left(), chip.top() - gap - size.y), size),
+    ]
+    .map(fit);
+    let clear = |r: &Rect| !panels.iter().any(|p| p.is_positive() && p.intersects(*r)) && !r.intersects(chip);
+    let covered = |r: &Rect| chips.iter().filter(|c| c.intersects(*r)).count();
+    places.iter().filter(|r| clear(r)).min_by_key(|r| covered(r)).or(places.first()).copied().unwrap_or(chip)
+}
+
+/// The colour a live tag panel row's bar and mark take: its state's, or the accent for a plain value.
+fn live_tag_row_colour(state: Option<solidcraft_engine::schema::live_tags::LiveTagState>, t: &Tokens) -> Color32 {
+    match state {
+        None | Some(solidcraft_engine::schema::live_tags::LiveTagState::Info) => t.accent,
+        Some(s) => live_tag_edge(s, t),
+    }
+}
+
+/// Draw the live tags: each a short chip with a thin dotted line to what it measures; a click on a chip opens its panel beside it with
+/// every value of the item (its range as a thin bar, its limits and statistics), live; a click on the chip again or on the close box
+/// shuts it.
+fn draw_live_tags(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &Proj) {
+    app.viewport.live_tag_hits = LiveTagHits::default();
+    if solidcraft_engine::cmd::live_tags::lock(&app.session.live_tags).is_empty() {
+        app.viewport.live_tag_open = None;
+        return;
+    }
+    let t = Tokens::get();
+    let chips = live_tag_chips(app, painter, proj);
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let over = |r: Rect| pointer.is_some_and(|p| r.contains(p));
+    // the dotted lines first, so no line is drawn over a chip's text
+    for tag in &chips {
+        let end_y = if tag.rect.top() > tag.anchor.y { tag.rect.top() } else { tag.rect.bottom() };
+        let end = pos2(tag.anchor.x.clamp(tag.rect.left() + 3.0, tag.rect.right() - 3.0), end_y);
+        painter.extend(crate::ui_kit::dashed_line(&[tag.anchor, end], painter.clip_rect(), Stroke::new(1.0, tag.edge), 1.5, 2.5));
+        painter.circle_filled(tag.anchor, 2.5, tag.edge);
+    }
+    let open = app.viewport.live_tag_open.clone();
+    for tag in &chips {
+        let id = &tag.id;
+        let shown = open.as_deref() == Some(id.as_str());
+        painter.rect_filled(tag.rect, 3.0, t.app_bar);
+        painter.rect_stroke(tag.rect, 3.0, Stroke::new(if shown { 2.0 } else { 1.0 }, tag.edge), egui::StrokeKind::Inside);
+        let bar = Rect::from_min_size(tag.rect.min, vec2(4.0, tag.rect.height()));
+        painter.rect_filled(bar, egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, tag.edge);
+        painter.text(tag.rect.min + vec2(9.0, 3.0), Align2::LEFT_TOP, &tag.text, FontId::proportional(t.font_small), t.on_accent);
+        if over(tag.rect) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+    // the view's own click opens and shuts the panels (`live_tag_click`), from where the chips are now
+    app.viewport.live_tag_hits.chips = chips.iter().map(|c| (c.id.clone(), c.rect)).collect();
+    let Some(open) = app.viewport.live_tag_open.clone() else { return };
+    let Some(item) = solidcraft_engine::cmd::live_tags::lock(&app.session.live_tags).get(&open).cloned() else {
+        app.viewport.live_tag_open = None;
+        return;
+    };
+    let Some(chip) = chips.iter().find(|c| c.id == open).cloned() else { return };
+    // lay the panel out: title, then each row (label and value on one line, a thin bar for its place in its range, a note under it)
+    let pad = 8.0;
+    let inner = LIVE_TAG_PANEL_WIDTH - 2.0 * pad;
+    let title =
+        painter.layout(item.title.clone().unwrap_or_else(|| item.id.clone()), crate::ui_kit::type_face::semibold(t.font_body), t.text, inner - 22.0);
+    struct Laid {
+        label: std::sync::Arc<egui::Galley>,
+        value: std::sync::Arc<egui::Galley>,
+        note: Option<std::sync::Arc<egui::Galley>>,
+        percent: Option<f32>,
+        colour: Color32,
+        marked: bool,
+    }
+    let rows: Vec<Laid> = item
+        .rows
+        .iter()
+        .map(|r| {
+            let value = painter.layout(r.value.clone(), crate::ui_kit::type_face::semibold(t.font_small), t.text, inner * 0.55);
+            let label = painter.layout(r.label.clone(), FontId::proportional(t.font_small), t.text_dim, (inner - value.size().x - pad).max(40.0));
+            let note =
+                r.note.as_ref().filter(|n| !n.is_empty()).map(|n| painter.layout(n.clone(), FontId::proportional(t.font_small), t.text_dim, inner));
+            Laid {
+                label,
+                value,
+                note,
+                percent: r.percent.map(|p| (p as f32 / 100.0).clamp(0.0, 1.0)),
+                colour: live_tag_row_colour(r.state, &t),
+                marked: r.state.is_some_and(|s| s != solidcraft_engine::schema::live_tags::LiveTagState::Info),
+            }
+        })
+        .collect();
+    // the same steps the rows are drawn with below: the line, 2 px, the bar (6 px), the note and 1 px, then 4 px
+    let row_h = |l: &Laid| {
+        let bar = if l.percent.is_some() { 6.0 } else { 0.0 };
+        l.label.size().y.max(l.value.size().y) + 2.0 + bar + l.note.as_ref().map_or(0.0, |n| n.size().y + 1.0) + 4.0
+    };
+    let height = pad + title.size().y + 6.0 + rows.iter().map(row_h).sum::<f32>() + pad;
+    let view = crate::shell::content_rect(app, painter.clip_rect());
+    let others: Vec<Rect> = chips.iter().map(|c| c.rect).collect();
+    let panel = live_tag_panel_rect(chip.rect, vec2(LIVE_TAG_PANEL_WIDTH, height), view, &live_tag_panels(app), &others);
+    painter.rect_filled(panel, 6.0, t.panel);
+    painter.rect_stroke(panel, 6.0, Stroke::new(1.5, chip.edge), egui::StrokeKind::Inside);
+    let mut y = panel.top() + pad;
+    painter.galley(pos2(panel.left() + pad, y), title.clone(), t.text);
+    let close = Rect::from_center_size(pos2(panel.right() - pad - 8.0, y + title.size().y / 2.0), vec2(16.0, 16.0));
+    // clicks on the panel stay on it (they do not pick the model behind); the close box shuts it
+    app.viewport.live_tag_hits.panel = Some(panel);
+    app.viewport.live_tag_hits.close = Some(close);
+    let ink = if over(close) { t.text } else { t.text_dim };
+    painter.line_segment([close.left_top() + vec2(4.0, 4.0), close.right_bottom() - vec2(4.0, 4.0)], Stroke::new(1.5, ink));
+    painter.line_segment([close.right_top() + vec2(-4.0, 4.0), close.left_bottom() + vec2(4.0, -4.0)], Stroke::new(1.5, ink));
+    if over(close) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    y += title.size().y + 6.0;
+    let left = panel.left() + pad;
+    for l in &rows {
+        let line_h = l.label.size().y.max(l.value.size().y);
+        if l.marked {
+            painter.rect_filled(Rect::from_min_size(pos2(panel.left() + 2.0, y), vec2(3.0, line_h)), 1.0, l.colour);
+        }
+        painter.galley(pos2(left, y), l.label.clone(), t.text_dim);
+        painter.galley(pos2(panel.right() - pad - l.value.size().x, y), l.value.clone(), t.text);
+        y += line_h + 2.0;
+        if let Some(p) = l.percent {
+            let track = Rect::from_min_size(pos2(left, y), vec2(inner, 3.0));
+            painter.rect_filled(track, 1.0, t.border);
+            painter.rect_filled(Rect::from_min_size(track.min, vec2(inner * p, 3.0)), 1.0, l.colour);
+            y += 6.0;
+        }
+        if let Some(n) = &l.note {
+            painter.galley(pos2(left, y), n.clone(), t.text_dim);
+            y += n.size().y + 1.0;
+        }
+        y += 4.0;
     }
 }
 

@@ -1,0 +1,12 @@
+{
+  "en": {
+    "cmd.live.tag.clear": "Clear Live Tags",
+    "cmd.live.tag.list": "List Live Tags",
+    "cmd.live.tag.set": "Set Live Tags"
+  },
+  "de": {
+    "cmd.live.tag.clear": "Live-Tags entfernen",
+    "cmd.live.tag.list": "Live-Tags auflisten",
+    "cmd.live.tag.set": "Live-Tags setzen"
+  }
+}

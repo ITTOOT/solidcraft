@@ -628,6 +628,8 @@ pub struct Session {
     clearance_cache: std::sync::Arc<std::sync::Mutex<cmd::clearance::PairCache>>,
     /// The physics run `physics.load` started, shared by copies of the session; not part of the document.
     pub(crate) physics_run: cmd::physics::SharedRun,
+    /// Live tags (`live.tag.set`) a live program hangs on the model, shared by copies of the session; not part of the document.
+    pub live_tags: cmd::live_tags::SharedTags,
     /// Recent body renames: the design before and after each, and the names, so undo and redo
     /// follow them without evaluating either.
     body_renames: Vec<BodyRename>,
@@ -982,6 +984,7 @@ impl Session {
             dirty_cache: Default::default(),
             clearance_cache: Default::default(),
             physics_run: Default::default(),
+            live_tags: Default::default(),
             body_renames: Vec::new(),
             contact_meshes: Default::default(),
             clipboard: Vec::new(),
@@ -2313,6 +2316,7 @@ impl Session {
             dirty_cache: Default::default(),
             clearance_cache: self.clearance_cache.clone(),
             physics_run: self.physics_run.clone(),
+            live_tags: self.live_tags.clone(),
             body_renames: self.body_renames.clone(),
             contact_meshes: self.contact_meshes.clone(),
             clipboard: self.clipboard.clone(),

@@ -10,6 +10,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod process;
+pub use process::{Action, AnalogData, FaultData, FaultKind, ModelPart, ProcessData, ProcessState, Props, Scenario, Scenarios, Tag, TagRow, TagState, TagStats, TagsData};
+
 /// A PLC value: which PLC, the row's tag, its path in that PLC.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -52,6 +55,8 @@ pub struct VesselData {
     pub overflow_pct: Option<f64>,
     pub overflow_to: Option<String>,
     pub joint: Option<LevelJoint>,
+    /// Where the vessel stands (mm, plan), when the data knows (a line tank).
+    pub at: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -192,6 +197,14 @@ pub struct SiteData {
     /// The PLC value that speeds up the PLC's process time in a test (e.g. `Api_01.settings.simTimeScale`): the plant runs at the same
     /// speed, so the PLC's timers (a fill's longest time ...) and the liquid agree. None = real time.
     pub time_scale: Option<PlcKey>,
+    /// The PLC analogue rows the twin feeds (Twin_Plant_01 analog[]).
+    pub analog: Vec<AnalogData>,
+    /// The motors and valves that can have a field fault (Twin_Plant_01 fault[]).
+    pub faults: Vec<FaultData>,
+    /// Temperatures, pH, conductivity, units.
+    pub process: ProcessData,
+    /// How the live tags hang on the model.
+    pub tags: TagsData,
 }
 
 /// A job (a jig on the line) as the PLC has it now.
@@ -266,6 +279,10 @@ pub struct SiteOut {
     pub events: Vec<String>,
     /// Litres per minute on each line now.
     pub flows: Vec<(String, f64)>,
+    /// (PLC, analogue slot, engineering value).
+    pub analog: Vec<(String, usize, f64)>,
+    /// (PLC, fault slot, code: 0 healthy, 1 tripped, 2 stuck open, 3 stuck closed).
+    pub faults: Vec<(String, usize, i32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -273,6 +290,8 @@ struct JobSeen {
     state: i64,
     station: i64,
     carried_l: f64,
+    /// What the carried liquid is (the tank it came out of).
+    carried: Props,
 }
 
 pub const EFFLUENT: &str = "effluent";
@@ -290,6 +309,8 @@ pub struct Site {
     pub dragged_out: BTreeMap<String, f64>,
     /// Litres each line has moved (total since the start).
     pub moved: BTreeMap<String, f64>,
+    /// Temperatures, pH, conductivity, faults, units.
+    pub proc: ProcessState,
 }
 
 fn pct_of(litres: f64, cap: f64) -> f64 {
@@ -300,7 +321,18 @@ impl Site {
     pub fn new(data: SiteData) -> Site {
         let litres = data.vessels.iter().map(|v| v.capacity_l * v.start_pct.clamp(0.0, 100.0) / 100.0).collect();
         let jobs = (0..data.jobs.count).map(|_| JobSeen::default()).collect();
-        Site { data, litres, hand_open: BTreeSet::new(), tanker: Tanker::default(), jobs, dragged_out: BTreeMap::new(), moved: BTreeMap::new() }
+        let mut s = Site {
+            data,
+            litres,
+            hand_open: BTreeSet::new(),
+            tanker: Tanker::default(),
+            jobs,
+            dragged_out: BTreeMap::new(),
+            moved: BTreeMap::new(),
+            proc: ProcessState::default(),
+        };
+        s.start_process();
+        s
     }
 
     pub fn from_json(text: &str) -> Result<Site, String> {
@@ -360,6 +392,12 @@ impl Site {
 
     /// Move up to `want` litres from `src` (None = an endless source) to `dst` (None = away); returns what moved.
     fn transfer(&mut self, src: Option<usize>, dst: Option<usize>, want: f64) -> f64 {
+        let p = src.and_then(|s| self.data.vessels.get(s)).map(|v| self.props_of(&v.tag)).unwrap_or_else(|| self.props_of(""));
+        self.transfer_with(src, dst, want, p)
+    }
+
+    /// As `transfer`, with what the liquid is (a source's water); it mixes into the vessel it reaches.
+    fn transfer_with(&mut self, src: Option<usize>, dst: Option<usize>, want: f64, p: Props) -> f64 {
         let mut got = want.max(0.0);
         if let Some(s) = src {
             got = got.min(self.litres[s]);
@@ -371,7 +409,9 @@ impl Site {
             self.litres[s] -= got;
         }
         if let Some(d) = dst {
+            let before = self.litres[d];
             self.litres[d] += got;
+            self.mix_in(d, before, got, p);
         }
         got
     }
@@ -389,7 +429,9 @@ impl Site {
         for l in &lines {
             let open = match &l.hand {
                 Some(h) => self.hand_open.contains(h),
-                None => l.valves.iter().chain(l.pumps.iter()).all(|k| plc(k).unwrap_or(0.0) >= 0.5) && !(l.valves.is_empty() && l.pumps.is_empty()),
+                None => {
+                    l.valves.iter().all(|k| self.valve_open(k, plc)) && l.pumps.iter().all(|k| self.pump_running(k, plc)) && !(l.valves.is_empty() && l.pumps.is_empty())
+                }
             };
             if !open {
                 continue;
@@ -402,7 +444,8 @@ impl Site {
             if dst.is_none() {
                 continue;
             }
-            let got = self.transfer(src, dst, l.flow_lpm * dt / 60.0);
+            let p = self.props_of(&l.from);
+            let got = self.transfer_with(src, dst, l.flow_lpm * dt / 60.0, p);
             *self.moved.entry(l.id.clone()).or_default() += got;
             out.flows.push((l.id.clone(), if dt > 0.0 { got * 60.0 / dt } else { 0.0 }));
         }
@@ -427,7 +470,21 @@ impl Site {
                 && let Some(t) = st.tank.as_deref().and_then(|t| self.vessel(t))
             {
                 let want = area_of(now.recipe) * st.drag_out_l_per_dm2;
+                let tank_props = self.props_of(&self.data.vessels[t].tag);
                 let got = self.transfer(Some(t), None, want);
+                let had = self.jobs[j].carried_l;
+                if had + got > 0.0 {
+                    // liquid already on the jig (from an earlier tank, not given back) mixes with this tank's
+                    let w = got / (had + got);
+                    let c = &mut self.jobs[j].carried;
+                    if had <= 0.0 {
+                        *c = tank_props;
+                    } else {
+                        c.temp_c += (tank_props.temp_c - c.temp_c) * w;
+                        c.ph += (tank_props.ph - c.ph) * w;
+                        c.cond_us += (tank_props.cond_us - c.cond_us) * w;
+                    }
+                }
                 self.jobs[j].carried_l += got;
                 *self.dragged_out.entry(st.name.clone()).or_default() += got;
                 out.events.push(format!("job {j}: {got:.2} L dragged out of {}", st.name));
@@ -440,7 +497,10 @@ impl Site {
                     match st.tank.as_deref().and_then(|t| self.vessel(t)) {
                         Some(t) if carried > 0.0 => {
                             let room = (self.data.vessels[t].capacity_l - self.litres[t]).max(0.0);
+                            let before = self.litres[t];
                             self.litres[t] += carried.min(room);
+                            let p = self.jobs[j].carried;
+                            self.mix_in(t, before, carried.min(room), p);
                             out.events.push(format!("job {j}: {carried:.2} L carried into {}", st.name));
                         }
                         _ if carried > 0.0 => out.events.push(format!("job {j}: {carried:.2} L dripped off at {}", st.name)),
@@ -473,6 +533,8 @@ impl Site {
             out.bits.push((tk.bits.hose_on.plc.clone(), tk.bits.hose_on.index, hose));
             out.bits.push((tk.bits.pumping.plc.clone(), tk.bits.pumping.index, self.tanker.state == TankerState::Pumping));
         }
+        // ---- the process values (heat, pH, conductivity, units, faults, conditions) and what the PLCs get of them
+        self.step_process(dt, plc, &mut out);
         // ---- what the PLCs and the model get
         for (i, v) in self.data.vessels.iter().enumerate() {
             let f = pct_of(self.litres[i], v.capacity_l) / 100.0;
