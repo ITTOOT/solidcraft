@@ -347,7 +347,13 @@ pub(crate) fn remember_source(h: &mut HomeState, s: &Session, key: &str) {
         if std::thread::Builder::new()
             .name("saved-thumbnail".into())
             .spawn(move || {
-                let img = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| remember_at(&snapshot, &source, identity))).ok().flatten();
+                // The picture of this very file (same path, size and time) is drawn already: the
+                // design is not drawn again for it. Drawing a large one means placing and uploading
+                // all of it a second time, beside the window's own upload of it.
+                let img =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cached(&source).or_else(|| remember_at(&snapshot, &source, identity))))
+                        .ok()
+                        .flatten();
                 let _ = tx.send((source, img, None));
             })
             .is_ok()
@@ -1694,6 +1700,32 @@ mod tests {
         assert_eq!(picture.unwrap().pixels, image.pixels);
         std::fs::write(&path, b"file replaced").unwrap();
         assert!(cached(&key).is_none());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(png).unwrap();
+    }
+
+    /// Opening a design whose picture is cached already (the 2 GB Whole site design, opened again)
+    /// shows that picture: the design is not drawn a second time for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn opening_a_design_with_a_cached_picture_reuses_it_without_drawing_the_design() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("solidcraft-cached-open-{}-{nonce}.solidcraft", std::process::id()));
+        std::fs::write(&path, b"opened design").unwrap();
+        let key = path.to_string_lossy().into_owned();
+        // A picture no drawing of the design could give: one colour, and the design is empty.
+        let rgba: Vec<u8> = [12u8, 34, 56, 255].repeat(THUMB[0] * THUMB[1]);
+        let png = cache_path(&key).unwrap();
+        std::fs::create_dir_all(png.parent().unwrap()).unwrap();
+        std::fs::write(&png, solidcraft_viewport::png(THUMB[0], THUMB[1], rgba).unwrap()).unwrap();
+        let opened = Session::default();
+        assert!(thumbnail(&opened).is_none(), "an empty design has no picture of its own");
+        let mut home = HomeState::default();
+        remember_source(&mut home, &opened, &key);
+        let (made_key, image, _) = home.remembering.take().unwrap().recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert_eq!(made_key, key);
+        let image = image.expect("the cached picture is shown");
+        assert!(image.pixels.iter().all(|p| p.to_srgba_unmultiplied() == [12, 34, 56, 255]));
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(png).unwrap();
     }

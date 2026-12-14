@@ -3790,6 +3790,9 @@ impl SolveApp {
             resume_ui::after_long_pause(ctx);
         }
         frame_watch::begin(self);
+        // Before this frame's own GPU work: pictures drawn off this thread take their turn.
+        #[cfg(not(target_arch = "wasm32"))]
+        gpu::serve_picture_turns(ctx);
         refused_part::next_frame(self, ctx);
         gpu::tick_tessellation(self);
         file_picker::tick(self, ctx);

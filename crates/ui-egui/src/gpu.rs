@@ -129,6 +129,10 @@ pub fn scene_sample_choices(backend: wgpu::Backend, supported: Vec<u32>) -> Vec<
 /// rasterizer draws them.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install_picture_renderer(rs: &egui_wgpu::RenderState) {
+    // OpenGL is one context that wgpu lends to one thread at a time, and a thread kept waiting
+    // for it over a second panics: pictures drawn off the window thread take turns with the
+    // window's own GPU work instead ([`serve_picture_turns`]).
+    solidcraft_engine::capture::turns_from_window(rs.adapter.get_info().backend == wgpu::Backend::Gl);
     match solidcraft_viewport_gpu::capture::Capturer::new(&rs.adapter, rs.device.clone(), rs.queue.clone()) {
         Ok(capturer) => install_capturer(capturer.watching(rs.device_lost.flag())),
         Err(e) => {
@@ -136,6 +140,19 @@ pub fn install_picture_renderer(rs: &egui_wgpu::RenderState) {
             install_cpu_picture_renderer();
         }
     }
+}
+
+/// For the window thread, each frame before it draws: the pictures waiting for a turn at the GPU
+/// (OpenGL, [`install_picture_renderer`]) are drawn now, between the window's frames, and a
+/// picture thread that asks for one while the window is idle wakes it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn serve_picture_turns(ctx: &egui::Context) {
+    static WAKE: std::sync::Once = std::sync::Once::new();
+    WAKE.call_once(|| {
+        let ctx = ctx.clone();
+        solidcraft_engine::capture::wake_for_turns(std::sync::Arc::new(move || ctx.request_repaint()));
+    });
+    solidcraft_engine::capture::serve_turns();
 }
 
 /// Draw this process's headless pictures with `capturer`; once its device is lost (the graphics

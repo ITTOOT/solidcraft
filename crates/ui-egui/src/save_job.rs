@@ -69,7 +69,7 @@ pub fn start(app: &mut SolveApp, command: &'static str, params: Value) -> bool {
 pub fn tick(app: &mut SolveApp, wait: bool) {
     let Some(saving) = app.saving.as_ref() else { return };
     let outcome = if wait {
-        saving.done.recv().ok()
+        wait_serving(&saving.done)
     } else {
         match saving.done.try_recv() {
             Ok(outcome) => Some(outcome),
@@ -105,6 +105,22 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         }
     }
     crate::documents::saved_for_close(app);
+}
+
+/// The window thread waiting for a save: the save draws the design's thumbnail, which on OpenGL
+/// waits for a turn this thread hands out (`solidcraft_engine::capture::serve_turns`), so it
+/// serves while it waits rather than both waiting for ever.
+fn wait_serving<T>(done: &std::sync::mpsc::Receiver<T>) -> Option<T> {
+    #[cfg(not(target_arch = "wasm32"))]
+    loop {
+        match done.recv_timeout(std::time::Duration::from_millis(20)) {
+            Ok(outcome) => return Some(outcome),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => solidcraft_engine::capture::serve_turns(),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    done.recv().ok()
 }
 
 #[cfg(test)]
