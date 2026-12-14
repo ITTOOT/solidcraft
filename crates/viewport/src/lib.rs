@@ -3,7 +3,8 @@
 //! ([`Scene`]) and a small CPU rasterizer (z-buffer, shaded triangles, depth-tested lines) for
 //! pictures without a GPU. Picking drawn lines: the drawn point nearest the pointer
 //! ([`nearest_drawn_point`]). The opaque and clear-coat shading models and the section hatch. The
-//! grid's spacing and reach for a view ([`grid`]). It
+//! grid's spacing and reach for a view ([`grid`]). Turns at a GPU whose device cannot be shared
+//! between threads, handed out by the window thread ([`gpu_turns`], OpenGL). It
 //! draws solidcore-tess's display meshes and knows no app's geometry crate, GPU API or UI
 //! toolkit: the GPU pipelines are `solidcraft-viewport-gpu`, the egui glue
 //! `solidcraft-viewport-egui`.
@@ -13,6 +14,7 @@
 mod analysis;
 mod camera;
 pub mod clear_coat;
+pub mod gpu_turns;
 pub mod grid;
 pub mod hatch;
 mod pick;

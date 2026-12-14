@@ -1243,6 +1243,9 @@ impl SolveApp {
         let mut msaa_fallback = false;
         #[cfg(not(target_arch = "wasm32"))]
         if scene.depth.is_some() && window.depth.is_none() && window.samples == 1 {
+            // It draws and waits for the GPU: on OpenGL the window gets a frame first, and the
+            // check runs in a turn of its own (`solidcraft_viewport::gpu_turns`).
+            solidcraft_viewport::gpu_turns::yield_turn();
             match built.renderer.check_msaa(&rs.device, &rs.queue) {
                 Ok(solidcraft_viewport_gpu::view::MsaaCheck::Passed) => {}
                 Ok(solidcraft_viewport_gpu::view::MsaaCheck::Fallback) => {
@@ -3790,9 +3793,6 @@ impl SolveApp {
             resume_ui::after_long_pause(ctx);
         }
         frame_watch::begin(self);
-        // Before this frame's own GPU work: pictures drawn off this thread take their turn.
-        #[cfg(not(target_arch = "wasm32"))]
-        gpu::serve_picture_turns(ctx);
         refused_part::next_frame(self, ctx);
         gpu::tick_tessellation(self);
         file_picker::tick(self, ctx);

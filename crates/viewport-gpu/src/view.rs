@@ -3961,6 +3961,9 @@ impl TessLater {
         // thread starts, it compiles now, as before.
         let worker = threaded.then(|| std::thread::Builder::new().name("viewport tessellation".into()).spawn(compile.clone()).ok()).flatten();
         if worker.is_none() {
+            // OpenGL: compiled here, in the turn this thread may hold at the GPU; the window gets
+            // a frame first (`solidcraft_viewport::gpu_turns`).
+            solidcraft_viewport::gpu_turns::yield_turn();
             compile();
         }
         TessLater { ready, worker }

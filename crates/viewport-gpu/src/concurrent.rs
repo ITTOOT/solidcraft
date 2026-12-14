@@ -12,7 +12,8 @@
 //! - Threads only on Vulkan, Metal and Direct3D 12 with FXC, whose devices make pipelines from any
 //!   thread. wgpu hands every thread one DXC compiler, which is not documented as safe to share,
 //!   and OpenGL works through one context. There, and in the browser, which has no threads, each
-//!   job runs when it is joined, one after another, as before.
+//!   job runs when it is joined, one after another, as before. Built off the window thread on
+//!   OpenGL, they give the window the GPU back between two jobs (`gpu_turns::yield_turn`).
 
 #[cfg(target_arch = "wasm32")]
 use std::marker::PhantomData;
@@ -107,6 +108,9 @@ impl<T, F: Fn() -> T> Job<'_, T, F> {
         if let Some(built) = self.worker.take().and_then(|w| w.join().ok().flatten()) {
             return built;
         }
+        // On OpenGL these jobs run here one after another, beside the window at startup and in
+        // turns with it (`solidcraft_viewport::gpu_turns`): the window draws a frame between two.
+        solidcraft_viewport::gpu_turns::yield_turn();
         (self.work)()
     }
 }

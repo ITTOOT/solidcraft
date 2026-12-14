@@ -215,6 +215,9 @@ impl eframe::App for App {
     /// A frame's logic. The first frames show the starting page while the setup runs behind it, a
     /// step a frame (#1210); then the app's own.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Before this frame's own GPU work, the starting page's included: work off this thread
+        // waiting for its turn at the GPU (OpenGL: the shader compile, pictures) uses it now.
+        solidcraft_ui_egui::gpu::serve_gpu_turns(ctx);
         if self.window_frames < 2 {
             self.window_frames += 1;
             // Before the window is shown: its title bar must be within reach (window_fit.rs).
@@ -437,8 +440,9 @@ impl eframe::App for App {
         }
         // A shader compile from the start still running ends before the GPU is torn down: a
         // driver call cut off as the process exits can crash it (#1210).
+        // On OpenGL it uses the GPU in turns: this thread serves them while it waits.
         if let Some(job) = self.gpu_job.take()
-            && !job.wait(std::time::Duration::from_secs(10))
+            && !solidcraft_ui_egui::gpu::wait_serving_gpu_turns(std::time::Duration::from_secs(10), |slice| job.wait(slice))
         {
             log::warn!("the viewport's shader compile was still running as the app closed");
         }
@@ -1806,8 +1810,12 @@ fn view_step(a: &mut App, ctx: &egui::Context, gpu: &GpuSetup) -> bool {
         // Home's pictures, drawn off the window thread, wait for the renderer the compile installs.
         solidcraft_engine::capture::coming(true);
         a.solve.viewport.gpu_preparing = true;
+        // On OpenGL the compile uses the GPU only in turns with the window's frames (one context,
+        // which a thread kept waiting for over a second panics on): the window still draws the
+        // starting page between its steps.
+        solidcraft_ui_egui::gpu::lend_gpu_in_turns(&gpu.rs);
         let rs = gpu.rs.clone();
-        match Worker::spawn("viewport pipelines", ctx.clone(), move || build(&rs)) {
+        match Worker::spawn("viewport pipelines", ctx.clone(), move || solidcraft_viewport::gpu_turns::in_turns(|| build(&rs))) {
             Ok(job) => a.gpu_job = Some(job),
             Err(e) => {
                 log::warn!("viewport pipelines: no thread for them ({e}); compiling on the window's thread");
