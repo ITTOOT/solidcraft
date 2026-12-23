@@ -17,6 +17,11 @@ pub(crate) fn ambient_occlusion(app: &SolveApp) -> bool {
     app.preferences.ambient_occlusion && !app.safe_graphics
 }
 
+/// The key light's shadows are drawn: on in the settings and not in safe graphics mode.
+pub(crate) fn realtime_shadows(app: &SolveApp) -> bool {
+    app.preferences.realtime_shadows && !app.safe_graphics
+}
+
 /// Dark parts shading (the sky fill) is drawn: on in the settings and not in safe graphics mode.
 pub(crate) fn dark_parts_shading(app: &SolveApp) -> bool {
     app.preferences.dark_parts_shading && !app.safe_graphics

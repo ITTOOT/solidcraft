@@ -88,6 +88,7 @@ mod frame_end_cap;
 pub(crate) mod inspect;
 mod interference;
 pub(crate) mod joints;
+mod layers;
 mod libraries;
 pub mod live_tags;
 pub mod mass_properties;
@@ -395,6 +396,7 @@ pub fn command_specs() -> Vec<&'static CommandSpec> {
     v.extend(clearance::COMMANDS.iter());
     v.extend(physics::COMMANDS.iter());
     v.extend(live_tags::COMMANDS.iter());
+    v.extend(layers::COMMANDS.iter());
     v.extend(motion::COMMANDS.iter());
     v.extend(panels::COMMANDS.iter());
     v.extend(config::COMMANDS.iter());

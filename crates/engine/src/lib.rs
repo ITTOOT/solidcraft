@@ -1793,7 +1793,8 @@ impl Session {
             && (self.doc.differs_only_in_render(&before.doc)
                 || self.doc.differs_only_in_part_properties(&before.doc)
                 || self.doc.differs_only_in_appearance(&before.doc)
-                || self.doc.differs_only_in_browser(&before.doc))
+                || self.doc.differs_only_in_browser(&before.doc)
+                || self.doc.differs_only_in_layers(&before.doc))
     }
 
     /// Only what is hidden or shown changed (`browser.visibility`): the document and the model
@@ -2869,8 +2870,10 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         visibility,
         next_component_color_index,
         plugin_data,
+        layers,
     } = a;
     *plugin_data == b.plugin_data
+        && *layers == b.layers
         && *render == b.render
         && *format == b.format
         && *format_pending == b.format_pending

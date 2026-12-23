@@ -16,7 +16,10 @@ use solidcore_record::Vec3;
 use solidcraft_viewport::hatch::Hatch;
 use solidcraft_viewport::{AnalysisMode, Camera, Finish, Rgb, SECTION_CAP, Scene, SceneMesh};
 
-use crate::view::{AccessMap, DrawStats, Frame, GpuScene, GpuTarget, Material, Palette, PaletteIndex, Renderer, analysis_colors, analysis_uniform};
+use crate::view::{
+    AccessMap, DrawStats, Frame, GpuScene, GpuTarget, GroundAo, Lighting, Material, Palette, PaletteIndex, Renderer, analysis_colors,
+    analysis_uniform,
+};
 use crate::{GpuError, Result, caught, error_scopes};
 
 /// The colour format pictures are drawn in: sRGB bytes as they are, like the viewport's usual
@@ -445,6 +448,29 @@ fn look_ao(scene: &Scene) -> f32 {
     if r.is_finite() && r > 0.0 { r } else { 0.0 }
 }
 
+/// The scene look's lighting ([`Lighting::new`], as the window's): its key light, whose shadows
+/// the scene's opaque meshes cast, and how dark its occlusion is.
+fn look_light(scene: &Scene) -> Lighting {
+    let mut casters = solidcraft_viewport::vec::Bounds::EMPTY;
+    if scene.look.key.is_some() {
+        for m in scene.meshes.iter().filter(|m| !m.glass()) {
+            for p in &m.mesh.positions {
+                casters.add(*p);
+            }
+        }
+    }
+    let ground = scene.look.ground.is_some_and(|g| g.shadows);
+    Lighting { ground, ..Lighting::new(scene.look.key, scene.look.up, scene.look.ao_strength, casters) }
+}
+
+/// The scene look's ground ([`solidcraft_viewport::SceneLook::ground`]), which takes the model's
+/// occlusion and shadows as the window's does; `None` without one.
+fn look_ground(scene: &Scene) -> Option<GroundAo> {
+    let up = scene.look.up;
+    let axis = if up.y.abs() > up.z.abs() { solidcraft_viewport::UpAxis::Y } else { solidcraft_viewport::UpAxis::Z };
+    scene.look.ground.and_then(|g| GroundAo::under(g.bounds, g.height, axis))
+}
+
 /// The scene look's supersampling, 1 (off) to 4; anything else draws at the picture's own size.
 fn look_ssaa(scene: &Scene) -> f32 {
     let s = scene.look.ssaa;
@@ -508,6 +534,7 @@ fn frame(scene: &Scene, cam: &Camera, [width, height]: [u32; 2], key: u64, acces
         selection_tint: [0.0; 3],
         hatch: scene.part_hatch.map_or_else(Default::default, |c| c.map(|Rgb(r, g, b)| [r, g, b].map(|x| f32::from(x) / 255.0))),
         moving: None,
+        light: look_light(scene),
     }
 }
 
@@ -517,7 +544,8 @@ fn frame(scene: &Scene, cam: &Camera, [width, height]: [u32; 2], key: u64, acces
 /// ([`solidcraft_viewport::SceneMesh::glass`]) goes into the scene's glass, drawn as the viewport
 /// draws glass: far sides first, then near sides, so what lies inside it shows through. When the
 /// scene hatches its cut by part ([`Scene::part_hatch`]), each body's colours are palette entries
-/// of its own, carrying its hatch.
+/// of its own, carrying its hatch. The look's ground ([`solidcraft_viewport::SceneLook::ground`])
+/// is the scene's virtual ground, as the window's.
 pub fn scene_geometry(scene: &Scene) -> GpuScene {
     let by_part = scene.part_hatch.is_some() && !scene.clip.is_empty();
     // A finish shows only in the studio, on opaque faces (as the viewport shows it).
@@ -569,6 +597,7 @@ pub fn scene_geometry(scene: &Scene) -> GpuScene {
         palette = palette.with_materials(materials);
     }
     let mut sc = GpuScene::with_palette(palette);
+    sc.ground_ao = look_ground(scene);
     for (mi, m) in scene.meshes.iter().enumerate() {
         let faces: HashMap<u32, Rgb> = m.face_colors.iter().copied().collect();
         let mesh = &m.mesh;
@@ -799,13 +828,55 @@ mod tests {
     fn the_scene_look_sets_the_frame() {
         let old = frame(&Scene::default(), &Camera::default(), [32, 24], 1, None);
         assert_eq!((old.sky, old.ao_radius, old.outline, old.ssaa), ([0.0; 4], 0.0, true, 1.0));
-        let look = SceneLook { studio: true, dark_parts: false, up: Vec3::Y, ao_radius: 25.0, outline: false, ssaa: 2.0 };
+        assert_eq!(old.light, crate::view::Lighting::default(), "no key light, occlusion as dark as ever");
+        let look = SceneLook { studio: true, dark_parts: false, up: Vec3::Y, ao_radius: 25.0, outline: false, ssaa: 2.0, ..SceneLook::default() };
         let f = frame(&Scene { look, ..Default::default() }, &Camera::default(), [32, 24], 1, None);
         assert_eq!((f.sky, f.ao_radius, f.outline, f.ssaa), ([0.0, 1.0, 0.0, 2.0], 25.0, false, 2.0));
         // Hostile values draw as plainly as they can, never fail.
-        let bad = SceneLook { up: Vec3::ZERO, ao_radius: f32::NAN, ssaa: f32::INFINITY, ..look };
+        let bad = SceneLook { up: Vec3::ZERO, ao_radius: f32::NAN, ssaa: f32::INFINITY, ao_strength: f32::NAN, ..look };
         let f = frame(&Scene { look: bad, ..Default::default() }, &Camera::default(), [32, 24], 1, None);
-        assert_eq!((f.sky, f.ao_radius, f.ssaa), ([0.0, 0.0, 1.0, 2.0], 0.0, 1.0));
+        assert_eq!((f.sky, f.ao_radius, f.ssaa, f.light.ao_strength), ([0.0, 0.0, 1.0, 2.0], 0.0, 1.0, 0.85));
+    }
+
+    /// The look's key light reaches the frame with the box of the opaque meshes, which cast its
+    /// shadows (see-through ones don't), and its ground goes in as the window's virtual ground;
+    /// without a key light there are no shadows, and without a ground none is drawn.
+    #[test]
+    fn the_scene_look_lights_the_picture_and_gives_it_ground() {
+        use solidcraft_viewport::{Ground, KeyLight};
+        let key = KeyLight { toward: Vec3::new(0.0, -1.0, 1.0), share: 0.5, softness: 0.25 };
+        let sheet = || {
+            let mesh = solidcore_tess::Mesh {
+                positions: vec![Vec3::new(0.0, 0.0, 10.0), Vec3::new(40.0, 0.0, 10.0), Vec3::new(0.0, 30.0, 10.0)],
+                triangles: vec![[0, 1, 2]],
+                ..Default::default()
+            };
+            Arc::new(mesh)
+        };
+        let far_glass = || {
+            let mesh = solidcore_tess::Mesh { positions: vec![Vec3::new(500.0, 0.0, 0.0), Vec3::new(501.0, 0.0, 0.0), Vec3::new(500.0, 1.0, 0.0)], triangles: vec![[0, 1, 2]], ..Default::default() };
+            SceneMesh { opacity: 0.3, ..SceneMesh::solid(Arc::new(mesh), Rgb(9, 9, 9)) }
+        };
+        let bounds = solidcraft_viewport::vec::Bounds { min: Vec3::new(0.0, 0.0, 10.0), max: Vec3::new(40.0, 30.0, 10.0) };
+        let ground = Ground { bounds, height: -0.5, shadows: true };
+        let look = SceneLook { key: Some(key), ao_strength: 0.6, ground: Some(ground), ..SceneLook::default() };
+        let scene = Scene { meshes: vec![SceneMesh::solid(sheet(), Rgb(9, 9, 9)), far_glass()], look, ..Default::default() };
+        let f = frame(&scene, &Camera::default(), [32, 24], 1, None);
+        assert!(f.light.shadows() && f.light.ground_shadows());
+        assert_eq!(f.light.casters, Some([[0.0, 0.0, 10.0], [40.0, 30.0, 10.0]]), "the glass casts nothing");
+        assert_eq!((f.light.share, f.light.softness, f.light.ao_strength), (0.5, 0.25, 0.6));
+        let t = f.light.toward;
+        assert!((t[1] + std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6 && (t[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!(scene_geometry(&scene).ground_ao.is_some());
+        // The view's Ground shadow switch off: the ground takes only occlusion.
+        let look = SceneLook { ground: Some(Ground { shadows: false, ..ground }), ..look };
+        let unshadowed = Scene { meshes: vec![SceneMesh::solid(sheet(), Rgb(9, 9, 9))], look, ..Default::default() };
+        let f = frame(&unshadowed, &Camera::default(), [32, 24], 1, None);
+        assert!(f.light.shadows() && !f.light.ground_shadows());
+        assert!(scene_geometry(&unshadowed).ground_ao.is_some());
+        let plain = Scene { meshes: vec![SceneMesh::solid(sheet(), Rgb(9, 9, 9))], ..Default::default() };
+        assert!(!frame(&plain, &Camera::default(), [32, 24], 1, None).light.shadows());
+        assert!(scene_geometry(&plain).ground_ao.is_none());
     }
 
     /// A picture in the studio shows what the window shows with material finish on: a metal
@@ -819,9 +890,7 @@ mod tests {
             eprintln!("skipping: no GPU adapter");
             return;
         };
-        let mut cam = Camera::default();
-        cam.target = Vec3::ZERO;
-        cam.distance = 6.0;
+        let cam = Camera { target: Vec3::ZERO, distance: 6.0, ..Camera::default() };
         let (w, h) = (96, 96);
         let picture =
             |meshes: Vec<SceneMesh>, look: SceneLook| capturer.rgba(&Scene { meshes, look, radius: 4.0, ..Default::default() }, &cam, w, h).unwrap();

@@ -81,6 +81,7 @@ pub mod inspect;
 pub mod interference;
 pub mod joint_sweep;
 pub mod joints;
+pub mod layers;
 pub mod libraries;
 pub mod live_tags;
 pub mod mass_properties;

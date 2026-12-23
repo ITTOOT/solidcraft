@@ -119,6 +119,7 @@ pub mod kicad_import_dialog;
 mod kit_gallery_tests;
 #[cfg(test)]
 mod kit_host_tests;
+pub mod layers_panel;
 mod length_input;
 pub mod library;
 mod linked_source;
@@ -685,6 +686,8 @@ pub struct SolveApp {
     pub design_properties: Option<design_properties::DesignProperties>,
     /// The Sketch report window (`sketch.inspect` from the ribbon), when open.
     pub sketch_report: Option<sketch_report::SketchReport>,
+    /// The Show / hide panel (`layers.list` from the ribbon), when open.
+    pub layers_panel: Option<layers_panel::LayersPanel>,
     /// The KiCad import options window, when a board is chosen to open.
     pub kicad_import: Option<kicad_import_dialog::Dialog>,
     /// The Bill of Materials window, when open.
@@ -1045,6 +1048,7 @@ impl SolveApp {
             params: None,
             design_properties: None,
             sketch_report: None,
+            layers_panel: None,
             kicad_import: None,
             bom: None,
             material_card_review: None,
@@ -2549,6 +2553,10 @@ impl SolveApp {
         }
         if id == "sketch.inspect" {
             sketch_report::open(self);
+            return;
+        }
+        if id == "layers.list" {
+            layers_panel::open(self);
             return;
         }
         if id == "assembly.bom" {
@@ -4143,6 +4151,7 @@ impl SolveApp {
         params_dialog::show(self, ui.ctx());
         design_properties::show(self, ui.ctx());
         sketch_report::show(self, ui.ctx());
+        layers_panel::show(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
         mesh_units::show(self, ui.ctx());

@@ -685,8 +685,9 @@ mod tests {
         assert!(levels.iter().chain([&diffuse]).all(|l| l.rgb.iter().flatten().all(|c| c.is_finite() && *c >= 0.0)));
         // The satin levels (roughness 0.2 to 0.6) keep 128 texels or more round the studio: at 64
         // and 32 a large flat metal face reflected the room as soft blotches.
-        for k in 1..=3 {
-            assert!(levels[k].width >= 128, "level {k} (roughness {}): {} wide", k as f32 / 5.0, levels[k].width);
+        assert!(levels.len() > 3, "{} levels", levels.len());
+        for (k, level) in levels.iter().enumerate().take(4).skip(1) {
+            assert!(level.width >= 128, "level {k} (roughness {}): {} wide", k as f32 / 5.0, level.width);
         }
     }
 }

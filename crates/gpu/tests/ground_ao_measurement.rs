@@ -237,6 +237,7 @@ fn comparison_frame(scene: GpuScene, cam: &Camera, width: u32, height: u32, key:
         sky: [0.0; 4],
         ssaa: 1.0,
         moving: None,
+        light: solidcraft_viewport_gpu::view::Lighting::default(),
     }
 }
 

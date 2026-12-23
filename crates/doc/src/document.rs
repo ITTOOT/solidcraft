@@ -3731,6 +3731,10 @@ pub struct Document {
     /// plugin ([`crate::plugin_data`]). A container keeps each under `plugins/` beside the design.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "crate::plugin_data::deserialize")]
     pub plugin_data: std::collections::BTreeMap<String, String>,
+    /// The layers a model builder defined (`layers.define`) and what the Show / hide panel hides
+    /// ([`crate::layers`]). A view setting: nothing evaluated reads it.
+    #[serde(default, skip_serializing_if = "crate::layers::Layers::is_empty")]
+    pub layers: crate::layers::Layers,
 }
 
 /// The browser's view of a design: items and folders hidden or shown, sketch profiles and
@@ -4027,6 +4031,7 @@ impl Document {
             notes: Vec::new(),
             visibility: Visibility::default(),
             plugin_data: Default::default(),
+            layers: Default::default(),
         }
     }
 

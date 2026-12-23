@@ -545,11 +545,51 @@ pub(crate) fn scene_bounds(app: &SolveApp) -> solidcraft_engine::geom::Aabb3 {
     b
 }
 
-/// The ambient occlusion radius (0: off): 4% of what the frame draws, the box the depth range uses,
-/// so a preview in an empty design has its own. Nothing to draw has no occlusion (#9327).
+/// The ambient occlusion radius (0: off): 4% of what the frame draws (Preferences › Graphics'
+/// reach), the box the depth range uses, so a preview in an empty design has its own. Nothing to
+/// draw has no occlusion (#9327).
 pub(crate) fn ao_radius(app: &SolveApp) -> f32 {
     let size = scene_bounds(app).diagonal();
-    if crate::safe_graphics::ambient_occlusion(app) && app.ui.visual_style != 2 && size > 0.0 { (size * 0.04).clamp(1e-4, 1e6) as f32 } else { 0.0 }
+    let reach = f64::from(crate::prefs::ambient_occlusion_reach(&app.preferences));
+    if crate::safe_graphics::ambient_occlusion(app) && app.ui.visual_style != 2 && size > 0.0 { (size * reach).clamp(1e-4, 1e6) as f32 } else { 0.0 }
+}
+
+/// The key light the view is lit by (Preferences › Graphics › Shadows): the preferences' light,
+/// fixed in the world; `None` with shadows off, in safe graphics mode or in Wireframe.
+pub(crate) fn key_light(app: &SolveApp) -> Option<solidcraft_viewport::KeyLight> {
+    if !crate::safe_graphics::realtime_shadows(app) || app.ui.visual_style == 2 {
+        return None;
+    }
+    let p = &app.preferences;
+    let (azimuth, elevation) = (crate::prefs::light_azimuth(p), crate::prefs::light_elevation(p));
+    let toward = solidcraft_viewport::KeyLight::direction(app.cam.up, f64::from(azimuth), f64::from(elevation));
+    solidcraft_viewport::KeyLight { toward, share: crate::prefs::shadow_strength(p), softness: crate::prefs::shadow_softness(p) }.checked()
+}
+
+/// How the view is lit beyond the studio: the key light ([`key_light`]), whose shadows everything
+/// the frame draws casts ([`scene_bounds`]), on the ground too while the Ground shadow switch is
+/// on, and how dark occlusion is. A picture of the view is lit the same way
+/// ([`crate::control::window_look`]).
+pub(crate) fn lighting(app: &SolveApp) -> solidcraft_viewport_gpu::view::Lighting {
+    let casters = solidcraft_engine::render::view_bounds(&scene_bounds(app));
+    let strength = crate::prefs::ambient_occlusion_strength(&app.preferences);
+    let light = solidcraft_viewport_gpu::view::Lighting::new(key_light(app), app.cam.up_dir(), strength, casters);
+    solidcraft_viewport_gpu::view::Lighting { ground: app.ui.ground_shadow, ..light }
+}
+
+/// The ground under the shown bodies as the view has it, for a picture of the view: it takes
+/// their occlusion, and the key light's shadows while the Ground shadow switch is on. `None` in
+/// Wireframe or with nothing shown.
+pub(crate) fn window_ground(app: &SolveApp) -> Option<solidcraft_viewport::Ground> {
+    if app.ui.visual_style == 2 {
+        return None;
+    }
+    let bounds = ground_bounds(app, &crate::open_meshing::shown_world(app));
+    (!bounds.is_empty()).then(|| solidcraft_viewport::Ground {
+        bounds: solidcraft_engine::render::view_bounds(&bounds),
+        height: ground_height(app, bounds),
+        shadows: app.ui.ground_shadow,
+    })
 }
 
 /// How close a perspective eye may come to the target: a small fraction of the scene, so zoom-in
@@ -840,6 +880,8 @@ fn sketch_scene_key(app: &SolveApp, proj: &Proj) -> u64 {
     scene_key(app).hash(&mut h);
     app.viewport.wireframe.generation().hash(&mut h);
     app.ui.ground_shadow.hash(&mut h);
+    // The key light's shadows take the ground shadow's place.
+    key_light(app).is_some().hash(&mut h);
     // The grid this scene draws follows the view when the preference says so (#1470): turning it
     // on or off redraws even while the camera holds still.
     app.ui.show_grid.hash(&mut h);
@@ -2277,7 +2319,8 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
     let mut sc = GpuScene::default();
     let s = &app.session;
     let st = crate::open_meshing::shown_world(app);
-    if app.ui.ground_shadow && app.ui.visual_style != 2 && app.cam.pitch > 0.0 {
+    // With the key light's shadows, the ground takes the bodies' own shadows instead ([`lighting`]).
+    if app.ui.ground_shadow && app.ui.visual_style != 2 && app.cam.pitch > 0.0 && key_light(app).is_none() {
         let geometry = shadow_geometry(app, &st);
         sc.shadow = geometry.bytes.as_ref().clone();
         sc.palette = geometry.palette;
@@ -6495,6 +6538,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             }),
             sky: sky_uniform(crate::safe_graphics::dark_parts_shading(app), crate::safe_graphics::material_finish(app), proj.cam.up),
             moving,
+            light: lighting(app),
         });
         crate::blur::viewport(&painter, rect, cb, rect, [t.viewport_top, t.viewport_bottom]);
         // The graphics card had no memory for the view's frame (#7296): say once why it looks
@@ -11799,6 +11843,7 @@ mod tests {
                     selection_tint: [0.0; 3],
                     hatch: Default::default(),
                     moving: None,
+                    light: solidcraft_viewport_gpu::view::Lighting::default(),
                 };
                 let t0 = std::time::Instant::now();
                 let mut encoder = device.create_command_encoder(&Default::default());

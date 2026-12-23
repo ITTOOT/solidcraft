@@ -10,7 +10,7 @@ struct U {
     acc_u: vec4<f32>,  // accessibility map axes (xyz, offset)
     acc_v: vec4<f32>,
     eye: vec4<f32>,    // eye position, w = 1 for perspective (0: orthographic, looking along -back)
-    ao: vec4<f32>,     // x: radius in world units (zero: disabled), y: samples per pixel
+    ao: vec4<f32>,     // x: radius in world units (zero: disabled), y: samples per pixel, z: how dark full occlusion is
     // analysis colours (`theme::AnalysisColors`): draft positive, between, negative; reachable,
     // blocked; curvature flat, middle, tight
     ana_c: array<vec4<f32>, 8>,
@@ -25,6 +25,14 @@ struct U {
     hatch: array<vec4<f32>, 3>,
     product_lights_meta: vec4<f32>, // explicit preview flag and bounded count
     product_lights: array<vec4<f32>,84>, // position/kind, radiance, axis/cone, attenuation
+    // The key light (`view/shadow.rs`): its shadow map's projection (world to its clip space),
+    // the direction toward it as long as it is bright (zero: no key light) and its share of the
+    // light, the map's taps (0: no shadows) and half its width, half its height and its depth in
+    // the world, its filter's radius in texels and 1 when its shadows fall on the virtual ground
+    light_vp: mat4x4<f32>,
+    key: vec4<f32>,
+    shadow: vec4<f32>,
+    soft: vec4<f32>,
     plane_hatch: array<vec4<f32>, 6>, // each section plane's hatch: stripe phase pixel · xy (`section_hatch`)
     sky: vec4<f32>,    // xyz = world up; w = 1: shade in linear light with a sky fill (#7974)
 };
@@ -52,6 +60,10 @@ fn near_z(c: vec4<f32>) -> f32 {
 @group(1) @binding(2) var acc_t: texture_2d<f32>;
 @group(2) @binding(0) var ao_depth: texture_2d<u32>;
 @group(2) @binding(1) var ao_map: texture_2d<f32>;
+// The key light's shadow map (`view/shadow.rs`): the depth of what lies nearest the light, read
+// through a comparison sampler (a 1 × 1 stand-in without shadows).
+@group(2) @binding(2) var shadow_map: texture_depth_2d;
+@group(2) @binding(3) var shadow_s: sampler_comparison;
 
 /// How far past a plane `p` may lie and still be kept: the f32 rounding of positions, so a face
 /// lying on a plane stays whole.
@@ -218,6 +230,96 @@ fn vs_tri_inst_flat(
     o.c = unpack_color(e.x);
     o.h = finish_h(c, e.y);
     return o;
+}
+
+/// A vertex of the key light's shadow map (`view/shadow.rs`): where the light sees it, and where
+/// it is in the world, for the section. Only positions are read, so one entry point serves the
+/// built and the evaluated triangles.
+struct ShadowOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) wp: vec3<f32>,
+};
+
+fn shadow_vertex(local: vec3<f32>) -> ShadowOut {
+    var o: ShadowOut;
+    o.wp = placed(local);
+    o.pos = u.light_vp * vec4<f32>(o.wp, 1.0);
+    return o;
+}
+
+@vertex
+fn vs_shadow(@location(0) local: vec3<f32>) -> ShadowOut {
+    return shadow_vertex(local);
+}
+
+/// A placement's vertex in the shadow map, smooth or flat (as `vs_tri_inst` places it).
+@vertex
+fn vs_shadow_inst(@location(0) p: vec3<f32>, @location(3) r0: vec4<f32>, @location(4) r1: vec4<f32>, @location(5) r2: vec4<f32>) -> ShadowOut {
+    let q = vec4<f32>(p, 1.0);
+    return shadow_vertex(vec3<f32>(dot(r0, q), dot(r1, q), dot(r2, q)));
+}
+
+/// What the section cuts away casts no shadow; the rest writes only its depth.
+@fragment
+fn fs_shadow(i: ShadowOut) {
+    if (clipped(i.wp)) { discard; }
+}
+
+/// Whether there is a key light (`U.key`): a direction and a share of the light.
+fn keyed() -> bool {
+    return u.key.w > 0.0 && dot(u.key.xyz, u.key.xyz) > 1e-8;
+}
+
+/// How much of the key light reaches the world point `p`, whose normal `n` is turned toward the
+/// eye: 1 where nothing stands between it and the light, 0 in a full shadow, between at a
+/// shadow's soft edge. 1 without a shadow map. Taps on a fixed disc (the same at every pixel and
+/// in every frame, so a still view does not shimmer), each filtered over 2 × 2 texels by the
+/// comparison sampler. The point is moved out along its normal first, more where the light
+/// grazes the face, so a face does not shadow itself.
+fn sun_light(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let taps = u32(clamp(u.shadow.x, 0.0, 32.0));
+    let size = vec2<f32>(textureDimensions(shadow_map));
+    if (taps == 0u || size.x < 2.0 || size.y < 2.0) { return 1.0; }
+    // A texel of the map in the world, and the filter's disc on the map.
+    let half = max(u.shadow.yz, vec2<f32>(1e-6));
+    let texel = max(2.0 * half.x / size.x, 2.0 * half.y / size.y);
+    let radius = u.soft.x * texel / (2.0 * half);
+    let l = normalize(u.key.xyz);
+    let nl = clamp(dot(n, l), -1.0, 1.0);
+    let across = sqrt(max(1.0 - nl * nl, 0.0));
+    let q = u.light_vp * vec4<f32>(p + n * (1.5 * texel * (0.25 + across)), 1.0);
+    let uv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return 1.0; }
+    // Toward the light by a texel, and by as far as the face's depth runs across the disc, so
+    // the disc's far taps do not find the face itself in front of it. Past the map's far end
+    // (the ground under a model standing above it) is as deep as the map goes.
+    let slope = min(across / max(abs(nl), 0.2), 5.0);
+    let depth = min(q.z - texel * (1.0 + u.soft.x * slope) / max(u.shadow.w, 1e-6), 1.0);
+    var lit = 0.0;
+    for (var k = 0u; k < taps; k = k + 1u) {
+        let f = sqrt((f32(k) + 0.5) / f32(taps));
+        let a = f32(k) * 2.39996323;
+        lit = lit + textureSampleCompareLevel(shadow_map, shadow_s, uv + vec2<f32>(cos(a), sin(a)) * f * radius, depth);
+    }
+    return lit / f32(taps);
+}
+
+/// The key light reaching an opaque face's fragment (`sun_light`), its normal turned toward the
+/// eye as `lit_color` turns it; 1 without a key light or a normal.
+fn face_sun(i: TOut) -> f32 {
+    if (!keyed() || length(i.n) < 0.5) { return 1.0; }
+    var n = normalize(i.n);
+    if (dot(n, u.back.xyz) < 0.0) { n = -n; }
+    return sun_light(i.wp, n);
+}
+
+/// A face's light under the key light: what it had without one (`light`) keeps 1 - share, and the
+/// key gives its share as squarely as the face `n` turns toward it, as bright as `U.key` is long,
+/// where it reaches the face (`sun`). Without a key light, `light` as it is.
+fn keyed_light(light: vec3<f32>, key: vec3<f32>, n: vec3<f32>, sun: f32) -> vec3<f32> {
+    if (!keyed()) { return light; }
+    let s = clamp(u.key.w, 0.0, 1.0);
+    return light * (1.0 - s) + key * (s * length(u.key.xyz) * max(dot(n, normalize(u.key.xyz)), 0.0) * sun);
 }
 
 /// The fragment of a flat-shaded placement as the other triangles' fragments are: its normal
@@ -471,7 +573,7 @@ fn solid(i: TOut, front: bool) -> vec4<f32> {
     if (u.ana.x > 0.5 && length(i.n) > 0.5) {
         return analysis(i, k);
     }
-    let c = lit(i, occlusion(i));
+    let c = lit(i, occlusion(i), face_sun(i));
     // Silhouettes (styles with edges): where a curved surface turns away from the eye, a line
     // about 1.5 px wide, on the visible surface only (depth-correct).
     if (u.screen.w > 0.5 && length(i.n) > 0.5 && fw > 1e-6) {
@@ -494,11 +596,20 @@ fn fs_ao_depth(i: TOut, @builtin(front_facing) front: bool) -> AoDepth {
     return opaque_depth(i, front);
 }
 
-// The virtual ground preserves the viewport background; only contact occlusion is blended.
+// The virtual ground preserves the viewport background; only what darkens it is blended: the
+// contact occlusion and, under a key light whose shadows fall on it (`U.soft.y`), its shadows.
+// Lit and unoccluded, the ground is the background itself; in a shadow it keeps 1 - share of
+// that, darkened by its occlusion, as a face turned up does (`keyed_light`).
 @fragment
 fn fs_ground_ao(i: TOut) -> @location(0) vec4<f32> {
     if (clipped(i.wp)) { discard; }
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0 - occlusion(i));
+    let ao = occlusion(i);
+    var seen = ao;
+    if (keyed() && u.soft.y > 0.5) {
+        let s = clamp(u.key.w, 0.0, 1.0);
+        seen = ao * (1.0 - s) + s * sun_light(i.wp, normalize(i.n));
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0 - seen);
 }
 
 /// The AO prepass's depth of an opaque surface's fragment, at its own depth: a section's caps
@@ -640,7 +751,7 @@ fn occlusion_term(i: TOut) -> f32 {
             blocked = blocked + smoothstep(0.005, 0.15, delta) * (1.0 - smoothstep(0.5, 1.0, delta));
         }
     }
-    return 1.0 - 0.85 * blocked / f32(count);
+    return 1.0 - clamp(u.ao.z, 0.0, 1.0) * blocked / f32(count);
 }
 
 /// How fast the normal turns across the pixel (per mm).
@@ -750,7 +861,7 @@ fn fs_tri(i: TOut) -> @location(0) vec4<f32> {
 fn fs_hl_hover(i: TOut) -> @location(0) vec4<f32> {
     if (clipped(i.wp)) { discard; }
     // An opaque body keeps its finish under the hover; a faded or see-through one stays plain.
-    return lit_color(i, 1.0, vec4<f32>(i.c.rgb + u.tint.rgb, i.c.a), i.c.a > 0.99);
+    return lit_color(i, 1.0, vec4<f32>(i.c.rgb + u.tint.rgb, i.c.a), i.c.a > 0.99, 1.0);
 }
 
 /// A whole selected body, lit over the model from its own plan triangles in the selection colour.
@@ -758,7 +869,7 @@ fn fs_hl_hover(i: TOut) -> @location(0) vec4<f32> {
 fn fs_hl_selected(i: TOut) -> @location(0) vec4<f32> {
     if (clipped(i.wp)) { discard; }
     // The selection colour stays flat and plain, so it reads the same on every finish.
-    return lit_color(i, 1.0, vec4<f32>(u.sel.rgb, i.c.a), false);
+    return lit_color(i, 1.0, vec4<f32>(u.sel.rgb, i.c.a), false, 1.0);
 }
 
 /// Reference planes: shaded like `fs_tri`, but never cut by the section plane.
@@ -767,9 +878,10 @@ fn fs_tri_all(i: TOut) -> @location(0) vec4<f32> {
     return shade(i);
 }
 
-/// See-through, faded and reference faces: lit as before, without a material finish.
+/// See-through, faded and reference faces: lit as before, without a material finish (by the key
+/// light too, if there is one, but in no shadow).
 fn shade(i: TOut) -> vec4<f32> {
-    return lit_color(i, 1.0, i.c, false);
+    return lit_color(i, 1.0, i.c, false, 1.0);
 }
 
 fn product_light_unit(v: vec3<f32>) -> vec3<f32> {
@@ -802,9 +914,10 @@ fn product_light_sample(k: u32, p: vec3<f32>) -> mat2x3<f32> {
     return mat2x3<f32>(direction,colour.xyz*weight);
 }
 
-/// An opaque face, with its material finish where the viewport shows them.
-fn lit(i: TOut, visibility: f32) -> vec4<f32> {
-    return lit_color(i, visibility, i.c, true);
+/// An opaque face, with its material finish where the viewport shows them, `visibility` of its
+/// ambient light (occlusion) and `sun` of the key light's (shadows) reaching it.
+fn lit(i: TOut, visibility: f32, sun: f32) -> vec4<f32> {
+    return lit_color(i, visibility, i.c, true, sun);
 }
 
 /// sRGB to linear light, exact (the straight segment too, which `to_linear` leaves out).
@@ -820,8 +933,9 @@ fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
 /// The studio light summed in linear light, encoded once (#7974): the key and the eye fill as in
 /// [`lit_color`], over a sky fill that grows as the face turns up, and the 4% every dielectric
 /// reflects of that sky (a little more toward grazing), so a near-black face keeps a gradient. The sky
-/// and the fill are what ambient occlusion (`visibility`) takes away. sRGB out.
-fn sky_lit(base: vec3<f32>, n: vec3<f32>, diff: f32, fill: f32, visibility: f32) -> vec3<f32> {
+/// and the fill are what ambient occlusion (`visibility`) takes away. A key light takes its share
+/// (`keyed_light`, `sun` of it reaching the face). sRGB out.
+fn sky_lit(base: vec3<f32>, n: vec3<f32>, diff: f32, fill: f32, visibility: f32, sun: f32) -> vec3<f32> {
     let up = dot(n, normalize(u.sky.xyz)) * 0.5 + 0.5;
     let sky = mix(0.18, 0.42, up);
     // Schlick's rise toward grazing, tempered so mid-tones only gain a soft rim.
@@ -829,7 +943,7 @@ fn sky_lit(base: vec3<f32>, n: vec3<f32>, diff: f32, fill: f32, visibility: f32)
     let albedo = srgb_decode(base);
     // Scaled so light and mid-grey faces land near where the sRGB shading puts them.
     let light = albedo * (0.41 * diff + (0.66 * sky + 0.2 * fill) * visibility) + vec3<f32>(fresnel * sky * visibility);
-    return srgb_encode(light);
+    return srgb_encode(keyed_light(light, albedo * 0.9, n, sun));
 }
 
 /// Whether opaque faces get a material finish (`finished`): the modeling viewport sends the
@@ -895,9 +1009,10 @@ fn ibl_ggx_fresnel(nv: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
 /// a plain dielectric of roughness 0.5 (a product choice: satin). The studio turns with
 /// the viewer (its frame is the view's, kept level: `front` toward the eye), so whatever faces the
 /// eye is lit the same from any orbit angle. Ambient occlusion (`visibility`) shades the diffuse
-/// light and, by Lagarde's approximation, the specular (Filament). Khronos PBR Neutral, then
-/// encoded as `lit_color` does.
-fn finished(i: TOut, n: vec3<f32>, visibility: f32, base: vec4<f32>) -> vec4<f32> {
+/// light and, by Lagarde's approximation, the specular (Filament). A key light takes its share of
+/// the light (`keyed_light`, `key_brdf`; `sun` of it reaching the face). Khronos PBR Neutral,
+/// then encoded as `lit_color` does.
+fn finished(i: TOut, n: vec3<f32>, visibility: f32, base: vec4<f32>, sun: f32) -> vec4<f32> {
     let pbr = (i.h >> 24u) != 0u;
     let metallic = select(0.0, f32((i.h >> 8u) & 255u) / 255.0, pbr);
     let roughness = select(0.5, f32((i.h >> 16u) & 255u) / 255.0, pbr);
@@ -926,15 +1041,41 @@ fn finished(i: TOut, n: vec3<f32>, visibility: f32, base: vec4<f32>) -> vec4<f32
     // Khronos pbr.frag: a dielectric (F0 0.04, glTF's IOR 1.5) and a metal, mixed by metallic.
     let dielectric = mix(diffuse, specular, ibl_ggx_fresnel(nv, roughness, vec3<f32>(0.04)));
     let metal = specular * ibl_ggx_fresnel(nv, roughness, albedo);
-    let mapped = pbr_neutral(mix(dielectric, metal, metallic) * STUDIO_EXPOSURE);
+    var light = mix(dielectric, metal, metallic);
+    if (keyed()) {
+        light = keyed_light(light, key_brdf(n, v, albedo, metallic, a, nv), n, sun);
+    }
+    let mapped = pbr_neutral(light * STUDIO_EXPOSURE);
     if (u.back.w > 0.5) { return vec4<f32>(mapped, base.a); }
     return vec4<f32>(srgb_encode(mapped), base.a);
+}
+
+/// What the key light gives a finished face for each unit of it falling square on the face: the
+/// studio's light on a face turned up (the same from any orbit angle, as the key light does not
+/// turn with the view), through the face's BRDF, Lambert and GGX with Smith's height-correlated
+/// visibility (Khronos glTF Sample Renderer). `a` is the roughness squared, `nv` n·v.
+fn key_brdf(n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, a: f32, nv: f32) -> vec3<f32> {
+    let l = normalize(u.key.xyz);
+    let e = textureSampleLevel(studio_diffuse, studio_s, studio_uv(vec3<f32>(0.0, 1.0, 0.0)), 0.0).rgb;
+    let hv = l + v;
+    let h = hv * inverseSqrt(max(dot(hv, hv), 1e-12));
+    let nl = max(dot(n, l), 1e-4);
+    let nh = max(dot(n, h), 0.0);
+    let vh = max(dot(v, h), 0.0);
+    let a2 = max(a * a, 1e-4);
+    let dd = nh * nh * (a2 - 1.0) + 1.0;
+    let ggx = a2 / (3.141592653589793 * dd * dd);
+    let vis = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-5);
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
+    return ((vec3<f32>(1.0) - f) * (1.0 - metallic) * albedo + f * (ggx * vis * 3.141592653589793)) * e;
 }
 
 /// [`lit`] in a colour of its own: a whole highlighted body is lit in its colour lifted by the
 /// hover amount, or in the selection colour, from the model's own plan triangles. `finish`: an
 /// opaque face, which takes its material finish (`finished`) where the viewport shows them.
-fn lit_color(i: TOut, visibility: f32, base: vec4<f32>, finish: bool) -> vec4<f32> {
+/// `sun`: how much of the key light reaches it (`sun_light`; 1 without shadows).
+fn lit_color(i: TOut, visibility: f32, base: vec4<f32>, finish: bool, sun: f32) -> vec4<f32> {
     // A zero normal marks flat colour (selection fills, translucent planes).
     if (length(i.n) < 0.5) {
         return out_color(base);
@@ -960,7 +1101,7 @@ fn lit_color(i: TOut, visibility: f32, base: vec4<f32>, finish: bool) -> vec4<f3
         return vec4<f32>(encoded,base.a);
     }
     if (finish && finishes()) {
-        return finished(i, n, visibility, base);
+        return finished(i, n, visibility, base, sun);
     }
     let key = normalize(v * 0.8 + vec3<f32>(-0.3, 0.2, 0.6));
     let diff = max(dot(n, key), 0.0);
@@ -968,10 +1109,10 @@ fn lit_color(i: TOut, visibility: f32, base: vec4<f32>, finish: bool) -> vec4<f3
     let h = normalize(key + v);
     let spec = pow(max(dot(n, h), 0.0), 40.0) * 0.25;
     if (u32(u.sky.w) & 1u) != 0u {
-        return out_color(vec4<f32>(min(sky_lit(base.rgb, n, diff, fill, visibility) + vec3<f32>(spec), vec3<f32>(1.0)), base.a));
+        return out_color(vec4<f32>(min(sky_lit(base.rgb, n, diff, fill, visibility, sun) + vec3<f32>(spec), vec3<f32>(1.0)), base.a));
     }
     let k = 0.42 + 0.38 * diff + 0.25 * fill - (0.42 + 0.25 * fill) * (1.0 - visibility);
-    return out_color(vec4<f32>(min(base.rgb * k + vec3<f32>(spec), vec3<f32>(1.0)), base.a));
+    return out_color(vec4<f32>(min(keyed_light(base.rgb * k, base.rgb, n, sun) + vec3<f32>(spec), vec3<f32>(1.0)), base.a));
 }
 
 // Lines, decals and ghosts are drawn at their own depth: opaque faces are pushed back by their

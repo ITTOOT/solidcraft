@@ -125,6 +125,7 @@ fn open_windows(app: &SolveApp) -> Vec<&'static str> {
         (app.params.is_some(), "parameters.change"),
         (app.design_properties.is_some(), "document.metadata"),
         (app.sketch_report.is_some(), "sketch.inspect"),
+        (app.layers_panel.is_some(), "layers.list"),
         (app.bom.is_some(), "assembly.bom"),
         (app.material_card_review.is_some(), "material.properties.validate"),
         (app.help.about, "about"),
@@ -530,8 +531,9 @@ pub(crate) fn window_guides(app: &SolveApp) -> solidcraft_engine::view::Guides {
 }
 
 /// How the window lights and outlines the model, for a picture of it: Preferences › Graphics
-/// (material finish, dark-part shading, ambient occlusion, supersampling) and the visual style's
-/// outline. A picture is a still view, so adaptive supersampling counts as settled.
+/// (material finish, dark-part shading, ambient occlusion, the key light and its shadows,
+/// supersampling), the visual style's outline and the ground the view stands the model on. A
+/// picture is a still view, so adaptive supersampling counts as settled.
 pub(crate) fn window_look(app: &SolveApp) -> solidcraft_viewport::SceneLook {
     let up = match app.cam.up {
         solidcraft_viewport::UpAxis::Z => solidcore_record::Vec3::Z,
@@ -545,6 +547,9 @@ pub(crate) fn window_look(app: &SolveApp) -> solidcraft_viewport::SceneLook {
         ao_radius: crate::viewport::ao_radius(app),
         outline: matches!(app.ui.visual_style, 0 | 3),
         ssaa: if ssaa.is_finite() && ssaa > 1.0 { ssaa.min(4.0) } else { 1.0 },
+        ao_strength: crate::prefs::ambient_occlusion_strength(&app.preferences),
+        key: crate::viewport::key_light(app),
+        ground: crate::viewport::window_ground(app),
     }
 }
 
@@ -777,6 +782,7 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value) ->
             None => ok(json!({"dialog": crate::recovery_ui::describe(app)})),
         },
         "ui.prefs" => wrap(crate::prefs::control(app, p)),
+        "ui.layers" => wrap(crate::layers_panel::control(app, p)),
         "ui.agent_chat" => wrap(crate::agent_chat::control(app, ctx, p)),
         "ui.help" => with(p, |q| ui_help(app, ctx, q)),
         "ui.selectOther" => wrap(crate::select_other::control(app, p)),
@@ -1037,6 +1043,11 @@ fn ui_inspect(app: &SolveApp) -> Outcome {
         "snap_points": crate::snap_wake::inspect(app),
         "renderer": if app.viewport.gpu.is_some() { "gpu" } else { "cpu" },
         "frame_ms": app.frame_ms,
+        // With the frame rate shown (the view then draws every frame): the averaged frame rate
+        // and time between frames, and the slowest 1% and slowest frame of the last ones (ms).
+        "frame_rate": app.frame_rate.fps().map(|fps| json!({
+            "fps": fps, "ms": 1000.0 / fps, "slowest": app.frame_rate.slowest().map(|(one_percent, worst)| [one_percent, worst]),
+        })),
         "draw": app.viewport.draw_stats.as_ref().and_then(|s| s.lock().ok().map(|d| json!({
             "draw_calls": d.draw_calls, "triangles": d.triangles, "line_segments": d.line_segments, "supersampled": d.supersampled,
         }))),

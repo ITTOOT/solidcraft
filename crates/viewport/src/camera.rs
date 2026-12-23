@@ -38,6 +38,14 @@ impl Mat4 {
     }
 }
 
+/// How many times nearer than the far plane the near plane may come for a scene that reaches
+/// behind the eye ([`Camera::clip_bounds`]). The GPU cuts a triangle that does so at the near
+/// plane, in f32, where its depth is the nearest, and takes the depth of the part in view from
+/// that cut: much nearer than this, those depths sink into an f32's rounding of the cut's and the
+/// part in view fails the depth test. A crane runway beam running past a close camera vanished
+/// with the plane at a micrometre, a hundred millionth of the far plane.
+const DEPTH_RANGE: f64 = 1e5;
+
 /// Named view orientations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -326,10 +334,12 @@ impl Camera {
         if !depth.is_finite() {
             return (near, far);
         }
-        // A box crossing the eye uses the minimum positive near plane; points behind the eye
-        // still cannot be projected. The floor is one micrometre, scaled down with the distance
-        // so a close view (see `hold_min_distance`) still sees what is in front of the eye (#16628).
-        (near.min((depth * 0.5).max((self.distance * 1e-3).clamp(1e-6, 1e-3))), far)
+        // A box crossing the eye has no nearest depth to keep the plane in front of (points behind
+        // the eye still cannot be projected), so the plane comes as near as the depth range keeps
+        // ([`DEPTH_RANGE`]), and no further than a thousandth of the distance, so a close view
+        // (see `hold_min_distance`) still sees what is in front of the eye (#16628).
+        let floor = (far / DEPTH_RANGE).min(self.distance * 1e-3).max(1e-6);
+        (near.min((depth * 0.5).max(floor)), far)
     }
     /// Projection to clip space (OpenGL/wgpu style, depth 0..1).
     pub fn proj(&self, aspect: f64, near: f64, far: f64) -> Mat4 {
@@ -692,14 +702,15 @@ fn wrap_half_turn(a: f64) -> f64 {
 mod tests {
     use super::*;
 
-    /// With the eye inside a large assembly's box the near plane is tiny beside the scene. The
-    /// depth turned round in f64 still tells a nearer point from a farther one in f32; turned
-    /// round after the f32 conversion both land on the far plane.
+    /// With the eye inside a large assembly's box and a near plane tiny beside the scene (a
+    /// micrometre, as `clip_bounds` once gave it there), the depth turned round in f64 still tells
+    /// a nearer point from a farther one in f32; turned round after the f32 conversion both land
+    /// on the far plane.
     #[test]
     fn turned_depth_keeps_its_order_with_the_eye_inside_the_scene() {
         let cam = Camera { target: Vec3::new(54091.0, 1654.2, -695.2), distance: 13261.2, yaw: -0.785, pitch: 0.615, fov: 0.6, ..Camera::default() };
         let bounds = Bounds { min: Vec3::new(-2000.0, -90000.0, -2000.0), max: Vec3::new(120000.0, 90000.0, 6000.0) };
-        let vp = cam.view_proj_bounds(1.6, &bounds);
+        let vp = cam.proj(1.6, 1e-3, cam.clip_bounds(&bounds).1).mul(&cam.view());
         let (m, turned) = (vp.to_f32(), vp.turned_depth_f32());
         let depth = |p: Vec3, row: [f32; 4]| {
             let v = [p.x as f32, p.y as f32, p.z as f32, 1.0];
@@ -962,7 +973,7 @@ mod tests {
         let cam = Camera { yaw: 0.0, pitch: 0.0, distance: 10_000.0, fov: 0.6, ..Default::default() };
         let crossing = Bounds { min: Vec3::new(-1.0, -10_001.0, -1.0), max: Vec3::new(1.0, 10_001.0, 1.0) };
         let (near, far) = cam.clip_bounds(&crossing);
-        assert_eq!(near, 1e-3);
+        assert_eq!(near, far / DEPTH_RANGE, "as near as the depth range keeps");
         assert!(far.is_finite() && far > near);
         let c = cam.view_proj_bounds(1.0, &crossing).apply(Vec3::new(0.0, -9_999.0, 0.0));
         assert!(c[3] > 0.0 && (0.0..=c[3]).contains(&c[2]));
@@ -976,6 +987,32 @@ mod tests {
             assert_eq!(cam.clip_bounds(&bounds), fallback);
             assert!(cam.view_proj_bounds(1.0, &bounds).0.iter().flatten().all(|v| v.is_finite()));
         }
+    }
+
+    /// A long body that runs past the camera stays drawn at close range. With the eye inside a
+    /// plating line's box, a 10 m segment of a crane runway beam reaches from in view, 3 m ahead,
+    /// to behind the eye. The GPU cuts it at the near plane, where its depth (reversed) is 1, and
+    /// takes the depth of the part in view from there in f32, so that depth must stand well clear
+    /// of an f32's steps at 1. A near plane at a micrometre left it a few steps, and the beam
+    /// vanished from the window while `ui.render`, whose plane was at 2.6 mm, drew it.
+    #[test]
+    fn a_long_body_that_runs_past_the_camera_stays_drawn_at_close_range() {
+        let cam = Camera { target: Vec3::new(0.0, -1200.0, 4000.0), yaw: -0.62, pitch: 0.16, distance: 2600.0, fov: 0.6, ..Default::default() };
+        let site = Bounds { min: Vec3::new(-2389.0, -1670.0, -50.0), max: Vec3::new(43186.0, 3117.0, 4883.0) };
+        let vp = cam.view_proj_bounds(1600.0 / 892.0, &site);
+        let (m, turned) = (vp.to_f32(), vp.turned_depth_f32());
+        // What the GPU makes of a point: its depth (turned round), w, and place in the view.
+        let gpu = |p: Vec3| {
+            let v = [p.x as f32, p.y as f32, p.z as f32, 1.0];
+            let row = |r: usize| (0..4).map(|c| m[c][r] * v[c]).sum::<f32>();
+            let w = row(3);
+            ((0..4).map(|c| turned[c] * v[c]).sum::<f32>() / w, w, row(0) / w, row(1) / w)
+        };
+        let (ahead, behind) = (Vec3::new(-600.0, -1100.0, 3770.0), Vec3::new(9820.0, -1100.0, 3770.0));
+        let (depth, w, x, y) = gpu(ahead);
+        assert!(w > 0.0 && x.abs() < 1.0 && y.abs() < 1.0, "the segment's near end is in view: w {w}, at {x}, {y}");
+        assert!(gpu(behind).1 < 0.0, "its far end is behind the eye");
+        assert!(depth > 256.0 * f32::EPSILON, "the part in view at depth {depth:e} is lost in the rounding of the cut's 1");
     }
 
     /// A fit whose distance would overflow (a subnormal aspect, a huge product) is refused

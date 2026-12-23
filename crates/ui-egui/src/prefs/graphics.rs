@@ -205,6 +205,8 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 let response = setting::ground_shadow_follows_model(app, ui).backing_on_hover_text(app.tr("prefs.ground_shadow_follows_model_help"));
                 crate::scenario::publish_handle("prefs:ground_shadow_follows_model", response.rect.center());
             });
+            let response = setting::realtime_shadows(app, ui).backing_on_hover_text(app.tr("prefs.realtime_shadows_help"));
+            crate::scenario::publish_handle("prefs:realtime_shadows", response.rect.center());
             ui_kit::settings_form(ui, t.form_label_width + t.space_24, |ui| {
                 ui_kit::row(ui, app.tr_label("Visual style"), |ui| {
                     let options = crate::navigation_slots::VISUAL_STYLES.map(|(_, label)| solidcraft_ui_text::tr_label(label));
@@ -227,6 +229,17 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                     }
                 });
                 ui.add_enabled_ui(app.ui.perspective || app.ui.auto_ortho_faces, |ui| field_of_view_row(app, ui));
+                // The key light and its shadows, then the occlusion, each with its switch.
+                ui.add_enabled_ui(app.preferences.realtime_shadows, |ui| {
+                    setting::shadow_strength(app, ui);
+                    setting::shadow_softness(app, ui);
+                    setting::light_azimuth(app, ui);
+                    setting::light_elevation(app, ui);
+                });
+                ui.add_enabled_ui(app.preferences.ambient_occlusion, |ui| {
+                    setting::ambient_occlusion_strength(app, ui);
+                    setting::ambient_occlusion_reach(app, ui);
+                });
             });
         });
         ui_kit::settings_section(ui, "in_view", app.tr("prefs.graphics_page.in_view"), |ui| {

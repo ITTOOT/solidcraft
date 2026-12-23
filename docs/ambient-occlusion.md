@@ -2,21 +2,24 @@
 
 Enable **Ambient occlusion** in the viewport's **View settings** menu or in
 **Preferences → Graphics**. It adds soft contact shading at corners, recesses and
-nearby opaque surfaces. It is off by default, applies immediately, and is saved
-between runs. It also shades contacts with the viewport's virtual ground, independently
+nearby opaque surfaces. It is on by default, with the key light's shadows below (it was off
+before them; switch it off, or pick the Performance preset, for that look), applies immediately,
+and is saved between runs. It also shades contacts with the viewport's virtual ground, independently
 of the Ground shadow setting. Turning Ground shadow off leaves AO contacts enabled.
 The shared **Graphics Preset** selector in both settings surfaces
 combines AO with the display-quality and supersampling controls from #1319 and #1321:
 
 | Preset | Ambient occlusion | Display quality | Supersampling |
 |---|---|---|---|
-| Performance (default) | Off | Normal | Off (1×) |
+| Performance | Off | Normal | Off (1×) |
 | Quality | On | Fine | 2×, only while the view is still |
 | Custom | Your manual combination | Your manual combination | Your manual combination |
 
 Custom is derived from the current settings, not a third preset that overwrites them.
-Individual controls remain editable. Selecting a preset applies all three settings
-immediately; MSAA, ground shadow, projection and visual style stay unchanged.
+The defaults (ambient occlusion on, Normal, 1×) are no preset's mix, so the selector shows
+Custom until a preset is picked. Individual controls remain editable. Selecting a preset
+applies all three settings immediately; MSAA, realtime shadows, ground shadow, projection
+and visual style stay unchanged.
 Graphics preferences support Cancel, Apply and Restore page defaults. Adaptive supersampling
 keeps #1321's 0.25-second settling delay, texture limit and 384 MiB memory cap;
 the requested 2× may be reduced or skipped when the device cannot accommodate it.
@@ -60,6 +63,45 @@ grows to cover the preview; the existing ground height remains unchanged.
 This is screen-space shading: off-screen and hidden surfaces cannot contribute.
 The software fallback and CPU model snapshots do not apply this GPU effect. Capture
 the actual window with `ui.screenshot` when reviewing it.
+
+**Ambient occlusion darkness** and **Ambient occlusion reach** (Preferences → Graphics,
+`ambient_occlusion_strength` and `ambient_occlusion_reach`) set how dark full occlusion is
+(1 by default, so it shows beside the key light; it was 0.85 before it could be chosen) and how
+far it reaches, as a share of the size of what the view draws (4% by default, as it always was).
+
+## Shadows from a key light
+
+**Shadows from a key light** (Preferences → Graphics, `realtime_shadows`, on by default) lights
+the GPU viewport with a light fixed in the world, like the sun, and draws its shadows. Whatever
+stands between the light and a face casts a soft shadow on it, and on the virtual ground while
+the view's **Ground shadow** is on; the ground's soft patch then gives way to the bodies' own
+shadows. **Light direction** and **Light height** (`light_azimuth`, degrees round the up axis
+from X toward Y, 240 by default; `light_elevation`, degrees above the ground, 55 by default)
+place the light; **Shadow darkness** (`shadow_strength`, the light's share, 0.5) and **Shadow
+softness** (`shadow_softness`, 0.35) set its shadows. A face the light does not reach keeps the
+rest of the light it had, so a shadow is never black. Safe graphics mode and Wireframe draw no
+shadows. Switched off, the view is lit as before them: by the studio alone, with the ground
+shadow's soft patch.
+
+`ui.screenshot` captures the window itself. `ui.render`'s GPU picture takes the window's look,
+its key light and its ground with it, so it shows the same shadows and occlusion.
+
+How it is drawn: a depth-only pass draws every opaque triangle the view's scenes hold, those
+the view culls too (their shadows can fall into the view), along the light into a 4096 × 4096
+depth map (smaller where the device's textures are) fitted to the box of everything shown. The
+map is drawn again only when what it holds changes: the scenes, a dragged component, the
+section or the light; never for a new view, so orbiting costs no shadow pass. Each opaque
+fragment then looks its point up in the map on a fixed disc of 16 taps, each filtered over
+2 × 2 texels by a comparison sampler, so the edges are soft and hold still from frame to frame.
+The point is first moved out along its normal and toward the light, by more where the light
+grazes the face, so a face does not shadow itself. The depth-only pass, the comparison sampler
+and the lookup (`textureSampleCompareLevel` on a 2D depth texture) all work on OpenGL.
+
+What they cost (2026-12-17): on a VMware virtual GPU (SVGA3D, OpenGL backend), a 1600 × 892
+window orbiting a 1.05 million triangle plant model in 102 draws at 1× took 21 to 26 ms a frame
+with both off, and 22 to 25 ms with occlusion and shadows on; turning the light, so the map is
+drawn again every frame, took 23 to 24 ms. The machine was busy and the frame rate held near
+45 a second by the requests that drove it, so differences under about 2 ms are noise.
 
 ## Metal startup comparison (2026-10-15)
 

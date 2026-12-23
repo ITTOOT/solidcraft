@@ -51,6 +51,8 @@ fn ground_ao_is_independent_of_the_ellipse_and_respects_visibility_and_view_styl
     let mut app = SolveApp::new(session, crate::Services::default());
     app.ui.ground_shadow = false;
     app.cam.pitch = 0.6;
+    // On by default: from off, as before.
+    app.preferences.ambient_occlusion = false;
     let key = scene_key(&app);
     let ground = build_scene(&app).ground_ao;
     assert!(ground.is_some(), "cache receiver data independently of its frame visibility");
@@ -78,6 +80,56 @@ fn ground_ao_is_independent_of_the_ellipse_and_respects_visibility_and_view_styl
     app.cam.pitch = 0.5;
     app.session.visibility.hidden_bodies.push("Foot".into());
     assert!(build_scene(&app).ground_ao.is_none());
+}
+
+/// Shadows from a key light (Preferences › Graphics), on by default: the light stands where the
+/// preferences put it, fixed in the world, in either up axis; the window and its pictures are lit
+/// alike; the ground's soft patch gives way to the bodies' own shadows, which fall on the ground
+/// only while Ground shadow is on; safe graphics mode and Wireframe draw none; turned off, the
+/// view is lit as before.
+#[test]
+fn key_light_shadows_follow_the_preferences_and_take_the_ground_patch_place() {
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length":10,"width":10,"height":20,"corner":[-5,-5,0]})).unwrap();
+    let mut app = SolveApp::new(session, crate::Services::default());
+    app.cam.pitch = 0.6;
+    app.ui.ground_shadow = true;
+    assert!(key_light(&app).is_some() && lighting(&app).shadows(), "on by default");
+    app.preferences.realtime_shadows = false;
+    assert!(key_light(&app).is_none(), "off: the light of old");
+    let plain = lighting(&app);
+    assert!(!plain.shadows() && plain.share == 0.0);
+    assert_eq!(plain.ao_strength, crate::prefs::Prefs::default().ambient_occlusion_strength);
+    let proj = projection(&app, Rect::from_min_size(Pos2::ZERO, vec2(256.0, 256.0)));
+    assert!(!build_sketch_scene(&app, &proj).shadow.is_empty(), "the ground's soft patch, as before");
+    let patch_key = sketch_scene_key(&app, &proj);
+    app.preferences.realtime_shadows = true;
+    (app.preferences.light_azimuth, app.preferences.light_elevation, app.preferences.shadow_strength) = (90.0, 30.0, 0.4);
+    let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+    for (up, toward) in [(UpAxis::Z, Vec3::new(0.0, c, s)), (UpAxis::Y, Vec3::new(0.0, s, -c))] {
+        app.cam.up = up;
+        let key = key_light(&app).unwrap();
+        let d = key.toward - toward;
+        assert!(d.x.abs() + d.y.abs() + d.z.abs() < 1e-9, "{up:?}: {:?}", key.toward);
+        assert_eq!(key.share, 0.4);
+    }
+    app.cam.up = UpAxis::Z;
+    let lit = lighting(&app);
+    assert!(lit.shadows() && lit.ground_shadows(), "the box casts, on the ground too");
+    assert!(build_sketch_scene(&app, &proj).shadow.is_empty(), "the bodies' own shadows take the patch's place");
+    assert_ne!(sketch_scene_key(&app, &proj), patch_key);
+    // A picture of the view is lit and grounded as the window is.
+    let look = crate::control::window_look(&app);
+    assert_eq!((look.key, look.ground, look.ao_strength), (key_light(&app), window_ground(&app), lit.ao_strength));
+    let ground = window_ground(&app).unwrap();
+    assert!(ground.shadows && ground.height < 0.0);
+    app.ui.ground_shadow = false;
+    assert!(!lighting(&app).ground_shadows() && !window_ground(&app).unwrap().shadows, "Ground shadow off: the ground takes occlusion only");
+    app.ui.visual_style = 2;
+    assert!(key_light(&app).is_none() && window_ground(&app).is_none(), "Wireframe");
+    app.ui.visual_style = 0;
+    app.safe_graphics = true;
+    assert!(key_light(&app).is_none(), "safe graphics mode");
 }
 
 #[test]

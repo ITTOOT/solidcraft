@@ -29,6 +29,8 @@ mod oit;
 mod product_highlights;
 #[cfg(not(target_arch = "wasm32"))]
 pub use msaa_check::MsaaCheck;
+mod shadow;
+pub use shadow::{Lighting, SHADOW_MAP, SHADOW_TAPS};
 
 /// Triangle vertex: position (3 × f32), normal (3 × f32), palette index (u32) at
 /// [`TRI_COLOR_AT`], and a value at [`TRI_VALUE_AT`] (an `f32`'s bits, or [`NO_VALUE`]) that
@@ -243,8 +245,10 @@ fn octahedral6(n: [f32; 3]) -> u32 {
 /// [`MAX_SECTION_PLANES`] planes, 6 more `vec4`s (the last carries the ambient occlusion
 /// radius), the 8 analysis colours, their flags, the depth direction, the model matrix, the two
 /// whole-body highlight colours, the section hatch colours, the product lights (a flag and
-/// count, then 21 lights of 4 `vec4`s), each section plane's hatch and the sky (`uniform_bytes`).
-const UNIFORM_SIZE: u64 = 480 + 16 * (2 * MAX_SECTION_PLANES as u64 - 1) + 16 * solidcraft_viewport::hatch::HATCH_COLOURS as u64 + 16 + 21 * 64 + 16;
+/// count, then 21 lights of 4 `vec4`s), the key light (its shadow map's projection and 3 `vec4`s,
+/// [`shadow::uniform_words`]), each section plane's hatch and the sky (`uniform_bytes`).
+const UNIFORM_SIZE: u64 =
+    480 + 16 * (2 * MAX_SECTION_PLANES as u64 - 1) + 16 * solidcraft_viewport::hatch::HATCH_COLOURS as u64 + 16 + 21 * 64 + 64 + 3 * 16 + 16;
 
 /// The identity, column-major: a scene drawn where it was built.
 const IDENTITY: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
@@ -1259,6 +1263,9 @@ pub struct Frame {
     pub sky: [f32; 4],
     /// Bodies being dragged (a component's Move triad), drawn moved; `None`: none.
     pub moving: Option<MovingLayer>,
+    /// The key light and its shadows, and how dark occlusion is ([`Lighting::default`]: the look
+    /// before them).
+    pub light: Lighting,
 }
 
 /// The bodies a component's Move triad drags: a scene of their own, built once where the drag
@@ -1549,6 +1556,9 @@ struct InstancedDraw {
     placements: Vec<u8>,
     /// Which placements the levels hold now, with their level (none drawn yet: `None`).
     shown: Option<Vec<(u32, u8)>>,
+    /// Every placement on the GPU, for the key light's shadow map, which draws them all whether
+    /// the view culls them or not; made the first time it is drawn.
+    every: Arc<std::sync::OnceLock<Option<wgpu::Buffer>>>,
 }
 
 impl InstancedDraw {
@@ -1560,27 +1570,44 @@ impl InstancedDraw {
             level.draw(pass, tally);
         }
     }
+
+    /// Draw every placement from the full triangles, in view or not (the shadow map's casters),
+    /// with the pipeline already set.
+    fn draw_every_placement(&self, pass: &mut wgpu::RenderPass<'_>, device: &wgpu::Device, tally: &Tally) {
+        let Some(level) = self.levels.first() else { return };
+        // Not the scene upload's `buffer_init`: a buffer refused here leaves the shadows out, not
+        // the next scene.
+        let every = self.every.get_or_init(|| crate::buffer_init(device, "sc_instances_every", &self.placements, wgpu::BufferUsages::VERTEX).ok());
+        if let Some(buffer) = every {
+            level.draw_placements(pass, buffer, u32::try_from(self.placements.len() / INSTANCE_SIZE).unwrap_or(u32::MAX), tally);
+        }
+    }
 }
 
 impl LevelDraw {
     /// Draw its placements (in vertex buffer 1).
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, tally: &Tally) {
-        if self.count == 0 {
+        self.draw_placements(pass, &self.instances, self.count, tally);
+    }
+
+    /// Draw its triangles at the first `placements` of `instances`.
+    fn draw_placements(&self, pass: &mut wgpu::RenderPass<'_>, instances: &wgpu::Buffer, placements: u32, tally: &Tally) {
+        if placements == 0 {
             return;
         }
-        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.set_vertex_buffer(1, instances.slice(..));
         match &*self.tris {
             SharedGpu::Indexed { vertices, indices, count } => {
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..*count, 0, 0..self.count);
-                tally.triangles(*count, self.count);
+                pass.draw_indexed(0..*count, 0, 0..placements);
+                tally.triangles(*count, placements);
             }
             SharedGpu::Unshared(batch) => {
                 for (buffer, count) in &batch.parts {
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(0..*count, 0..self.count);
-                    tally.triangles(*count, self.count);
+                    pass.draw(0..*count, 0..placements);
+                    tally.triangles(*count, placements);
                 }
             }
         }
@@ -1712,6 +1739,12 @@ impl BlockGpu {
     /// Draw the closed bodies' opaque triangles ([`BlockBytes::closed`]), as [`BlockGpu::draw`].
     fn draw_closed(&self, pass: &mut wgpu::RenderPass<'_>, tally: &Tally) {
         self.draw_runs(pass, self.closed.as_ref(), None, tally);
+    }
+
+    /// Draw `class`'s triangles whether the view culls their bodies or not (the shadow map's
+    /// casters), as [`BlockGpu::draw`].
+    fn draw_whole(&self, pass: &mut wgpu::RenderPass<'_>, class: TriClass, tally: &Tally) {
+        self.draw_runs(pass, self.class(class), None, tally);
     }
 
     fn draw_runs(&self, pass: &mut wgpu::RenderPass<'_>, runs: Option<&ClassGpu>, culled: Option<&Vec<std::ops::Range<u32>>>, tally: &Tally) {
@@ -2294,7 +2327,7 @@ impl Batches {
                 self.instanced_tris.insert(key, gpu);
             }
             if !levels.is_empty() {
-                out.push(InstancedDraw { look: m.look, closed: m.closed, levels, bounds: m.tris.bounds, placements, shown: None });
+                out.push(InstancedDraw { look: m.look, closed: m.closed, levels, bounds: m.tris.bounds, placements, shown: None, every: Arc::default() });
             }
         }
         out
@@ -4007,9 +4040,9 @@ fn can_reuse(ss_ready: bool, cached: Option<u64>, key: u64) -> bool {
 }
 
 /// Everything the drawn picture depends on: the scene keys and camera, the viewport's size, the
-/// section, images, analysis, accessibility map, ambient occlusion and the theme's hover and
-/// selection tints. The same key draws the same picture (pipelines and shaders are fixed for the
-/// renderer).
+/// section, images, analysis, accessibility map, ambient occlusion, the key light and the theme's
+/// hover and selection tints. The same key draws the same picture (pipelines and shaders are
+/// fixed for the renderer).
 pub fn frame_key(cb: &Frame) -> u64 {
     use std::hash::Hash as _;
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -4039,6 +4072,10 @@ pub fn frame_key(cb: &Frame) -> u64 {
     cb.ao_radius.to_bits().hash(&mut h);
     cb.ao_samples.hash(&mut h);
     cb.ssaa.to_bits().hash(&mut h);
+    let Lighting { toward, share, softness, up, casters, ground, ao_strength } = cb.light;
+    toward.iter().chain(&up).chain(casters.iter().flatten().flatten()).for_each(|v| v.to_bits().hash(&mut h));
+    [share, softness, ao_strength].map(f32::to_bits).hash(&mut h);
+    (casters.is_some(), ground).hash(&mut h);
     // A drag's layer: the scene it holds and where it is drawn.
     match &cb.moving {
         Some(m) => {
@@ -4068,6 +4105,15 @@ pub fn frame_key(cb: &Frame) -> u64 {
         None => false.hash(&mut h),
     }
     std::hash::Hasher::finish(&h)
+}
+
+/// How far past the bodies `ground` is drawn ([`GroundAo::vertices_with_radius`]): the frame's
+/// occlusion radius, and as far as the key light throws their shadows ([`GroundAo::shadow_radius`]);
+/// 0 (no ground) with neither.
+fn ground_radius(cb: &Frame, ground: &GroundAo) -> f32 {
+    let occlusion = if cb.ao_radius.is_finite() { cb.ao_radius.max(0.0) } else { 0.0 };
+    let shadows = if cb.light.ground_shadows() { ground.shadow_radius(cb.light.toward) } else { 0.0 };
+    occlusion.max(shadows)
 }
 
 impl Renderer {
@@ -4171,14 +4217,15 @@ impl Renderer {
         }
         res.model.cull(device, queue, &cb.view_proj, cb.size_px);
         let ground_visible = res.model.ground_input.is_some_and(|ground| ground.visible_from(cb.back));
-        let ground_key = (cb.key, cb.pv_key, cb.pv_hide, cb.ao_radius.to_bits(), ground_visible);
+        let ground_radius = res.model.ground_input.map_or(0.0, |ground| ground_radius(cb, &ground));
+        let ground_key = (cb.key, cb.pv_key, cb.pv_hide, ground_radius.to_bits(), ground_visible);
         if res.ground_ao_key != Some(ground_key) {
             let preview = if cb.pv_hide { None } else { cb.preview_bounds };
             res.model.ground_ao = res
                 .model
                 .ground_input
                 .filter(|_| ground_visible)
-                .and_then(|ground| upload(device, "sc_ground_ao", &ground.vertices_with_radius(preview, cb.ao_radius), TRI_SIZE));
+                .and_then(|ground| upload(device, "sc_ground_ao", &ground.vertices_with_radius(preview, ground_radius), TRI_SIZE));
             res.ground_ao_key = Some(ground_key);
         }
         queue.write_buffer(&res.uniform, 0, &uniform_bytes(cb, cb.size_px[0], cb.size_px[1], res.linear_out, res.target.reversed_depth()));
@@ -4196,7 +4243,7 @@ impl Renderer {
                 .into_iter()
                 .flatten()
                 .collect();
-        res.ao.prepare(device, encoder, cb.ao_radius, cb.size_px, res.target.reversed_depth(), &layers);
+        res.ao.prepare(device, encoder, cb, res.target.reversed_depth(), &layers);
         // Images: upload new or changed textures, drop removed ones, rebuild the quads.
         res.textures.retain(|id, _| cb.images.iter().any(|i| i.id == *id));
         res.quads.clear();
@@ -4599,7 +4646,7 @@ impl Renderer {
         pass.set_bind_group(0, scene_bind(pv, &res.bind), &[]);
         lines(pass, &res.line, &pv.lines);
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
-        if !cb.product && cb.ao_radius > 0.0 {
+        if !cb.product && (cb.ao_radius > 0.0 || cb.light.ground_shadows()) {
             tris(pass, &res.ground_ao, &m.ground_ao);
         }
         for (id, q) in res.quads.iter().filter(|_| !cb.product) {
@@ -5069,7 +5116,8 @@ fn uniform_bytes_placing(cb: &Frame, w: f32, h: f32, linear: bool, reversed: boo
         None => v.extend([0.0; 8]),
     }
     v.extend(cb.eye);
-    v.extend([cb.ao_radius, cb.ao_samples.clamp(1, AO_SAMPLES) as f32, 0.0, 0.0]);
+    let ao_strength = if cb.light.ao_strength.is_finite() { cb.light.ao_strength.clamp(0.0, 1.0) } else { solidcraft_viewport::AO_STRENGTH };
+    v.extend([cb.ao_radius, cb.ao_samples.clamp(1, AO_SAMPLES) as f32, ao_strength, 0.0]);
     v.extend(cb.analysis_colors);
     v.extend([if reversed { 1.0 } else { 0.0 }, FACE_STEPS as f32, FACE_SLOPE, 0.0]);
     v.extend(model.iter().flatten());
@@ -5088,6 +5136,7 @@ fn uniform_bytes_placing(cb: &Frame, w: f32, h: f32, linear: bool, reversed: boo
         let light = cb.product_lights.as_ref().and_then(|lights| lights.get(index)).copied().unwrap_or([0.0; 16]);
         v.extend(light.map(|value| if value.is_finite() { value } else { 0.0 }));
     }
+    v.extend(shadow::uniform_words(&cb.light).map(|value| if value.is_finite() { value } else { 0.0 }));
     let vp = solidcraft_viewport::Mat4(cb.view_proj.map(|c| c.map(f64::from)));
     for (c, hatch) in cb.clip.iter().zip(cb.clip_hatch) {
         let n = Vec3::new(f64::from(c[0]), f64::from(c[1]), f64::from(c[2]));
@@ -5419,6 +5468,35 @@ mod tests {
         assert_ne!(super::frame_key(&frame), previous);
     }
 
+    /// The viewport's shader translates to GL's GLSL (desktop 3.30, and WebGL 2's ES 3.00), so the
+    /// key light's shadows draw on a GL backend as elsewhere: the shadow map's pass, and the lit
+    /// faces and the ground that read the map through a comparison sampler.
+    #[test]
+    fn the_shadows_translate_to_glsl() {
+        use naga::back::glsl;
+        let source = format!("{}\n{}", super::SHADER, crate::pbr::SOURCE);
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap();
+        let entries = [
+            (naga::ShaderStage::Vertex, "vs_shadow", false),
+            (naga::ShaderStage::Vertex, "vs_shadow_inst", false),
+            (naga::ShaderStage::Fragment, "fs_shadow", false),
+            (naga::ShaderStage::Fragment, "fs_solid", true),
+            (naga::ShaderStage::Fragment, "fs_ground_ao", true),
+        ];
+        for version in [glsl::Version::Desktop(330), glsl::Version::Embedded { version: 300, is_webgl: true }] {
+            for (shader_stage, entry, reads_map) in entries {
+                let options = glsl::Options { version, writer_flags: glsl::WriterFlags::ADJUST_COORDINATE_SPACE, ..Default::default() };
+                let pipeline = glsl::PipelineOptions { shader_stage, entry_point: entry.into(), multiview: None };
+                let mut out = String::new();
+                let written = glsl::Writer::new(&mut out, &module, &info, &options, &pipeline, naga::proc::BoundsCheckPolicies::default())
+                    .and_then(|mut writer| writer.write());
+                assert!(written.is_ok(), "{version:?} {entry}: {written:?}");
+                assert_eq!(out.contains("sampler2DShadow"), reads_map, "{version:?} {entry}: the map through a comparison sampler");
+            }
+        }
+    }
+
     /// The uniform fills the shader's `U` exactly, the section's planes and their hatch included.
     #[test]
     fn the_uniform_matches_the_shader_layout() {
@@ -5449,6 +5527,56 @@ mod tests {
         let v: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         let [x, y] = solidcraft_viewport::section_hatch(&vp, super::Vec3::X, 1, 64.0, 64.0);
         assert_eq!(hatches(&v)[..2], [x as f32, y as f32]);
+    }
+
+    /// The key light's words sit after the product lights, before the planes' hatches, as the
+    /// shader's `U` has them; its strength rides with the occlusion. A frame lit by a key light
+    /// is drawn again when the light changes, and its shadow map is drawn again when what casts
+    /// changes, never for a new view.
+    #[test]
+    fn the_key_light_rides_in_the_uniform_and_keys_its_frame_and_shadow_map() {
+        use solidcraft_viewport::KeyLight;
+        use solidcraft_viewport::vec::Bounds;
+        let lit = || {
+            let mut f = cached_frame();
+            let casters = Bounds { min: super::Vec3::ZERO, max: super::Vec3::new(100.0, 50.0, 30.0) };
+            let key = KeyLight { toward: super::Vec3::new(0.2, -0.5, 0.8), share: 0.4, softness: 0.3 };
+            f.light = super::Lighting::new(Some(key), super::Vec3::Z, 0.6, casters);
+            f
+        };
+        let f = lit();
+        let bytes = super::uniform_bytes(&f, 64.0, 64.0, false, false);
+        assert_eq!(bytes.len() as u64, super::UNIFORM_SIZE);
+        let v: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        let end = v.len() - 4 - 4 * super::MAX_SECTION_PLANES;
+        assert_eq!(v[end - 28..end], super::shadow::uniform_words(&f.light));
+        assert_eq!(v[end - 8], super::SHADOW_TAPS as f32, "the shadow map's taps (`U.shadow.x`)");
+        // After the planes: the cap, analysis, pull, accessibility axes and eye, then `ao`.
+        let ao = 16 + 8 + 4 * super::MAX_SECTION_PLANES + 24;
+        assert_eq!(v[ao + 2], 0.6, "the occlusion's strength");
+        let plain = super::uniform_bytes(&cached_frame(), 64.0, 64.0, false, false);
+        let p: Vec<f32> = plain.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        assert!(p[end - 28..end].iter().all(|w| *w == 0.0), "no key light: the light of old");
+        assert_eq!(p[ao + 2], solidcraft_viewport::AO_STRENGTH);
+        // The frame follows the light; the shadow map follows its casters, not the view.
+        assert_ne!(super::frame_key(&f), super::frame_key(&cached_frame()));
+        let mut softer = lit();
+        softer.light.softness = 0.9;
+        assert_ne!(super::frame_key(&softer), super::frame_key(&f));
+        assert_eq!(super::shadow::map_key(&softer), super::shadow::map_key(&f), "a softer filter draws no new map");
+        let mut turned = lit();
+        turned.view_proj = solidcraft_viewport::Camera::default().view_proj(1.0, 40.0).to_f32();
+        turned.back = [0.0, 0.0, 1.0];
+        assert_eq!(super::shadow::map_key(&turned), super::shadow::map_key(&f), "a new view draws no new map");
+        let mut rebuilt = lit();
+        rebuilt.key = 9;
+        assert_ne!(super::shadow::map_key(&rebuilt), super::shadow::map_key(&f), "a new scene casts anew");
+        let mut cut = lit();
+        cut.clip[0] = [1.0, 0.0, 0.0, 5.0];
+        assert_ne!(super::shadow::map_key(&cut), super::shadow::map_key(&f), "a section casts less");
+        let mut moved = lit();
+        moved.light.toward = [0.0, 0.0, 1.0];
+        assert_ne!(super::shadow::map_key(&moved), super::shadow::map_key(&f), "the light moved");
     }
 
     /// A frame with a fixed picture, and a key that names everything it shows.
@@ -5485,6 +5613,7 @@ mod tests {
             selection_tint: [0.0; 3],
             hatch: Default::default(),
             moving: None,
+            light: super::Lighting::default(),
             outline: false,
             eye: [0.0; 4],
             ao_radius: 0.0,
@@ -6085,6 +6214,7 @@ mod glass_tests {
             selection_tint: [0.0; 3],
             hatch: Default::default(),
             moving: None,
+            light: super::Lighting::default(),
         };
         let texture = |format, usage, sample_count| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -6280,6 +6410,7 @@ mod glass_tests {
             selection_tint: [0.0; 3],
             hatch: Default::default(),
             moving: None,
+            light: super::Lighting::default(),
             outline: false,
             eye: [0.0, 0.0, 100.0, 0.0],
             ao_radius: 0.0,

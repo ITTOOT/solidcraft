@@ -395,6 +395,7 @@ pub const SECTIONS: &[Section] = &[
             "view.ribbon_tabs_only",
         ],
     },
+    Section { tab: "VIEW", panel: "SHOW / HIDE", promoted: 1, ids: &["layers.list"] },
     Section { tab: "VIEW", panel: "SELECT", promoted: 0, ids: &[] },
     Section {
         tab: "SKETCH",

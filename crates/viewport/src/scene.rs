@@ -76,11 +76,74 @@ pub struct SceneLook {
     /// Supersampling: drawn this many times the picture's pixels each way and filtered down
     /// (1: off). It smooths edges where the device has no multisampling.
     pub ssaa: f32,
+    /// How dark full ambient occlusion is, 0 to 1 ([`AO_STRENGTH`] before it could be chosen).
+    pub ao_strength: f32,
+    /// The key light, whose shadows are drawn; `None`: the light of old, without shadows.
+    pub key: Option<KeyLight>,
+    /// The ground under the model, which takes its occlusion and shadows; `None`: no ground.
+    pub ground: Option<Ground>,
+}
+
+/// How dark full ambient occlusion is, unless the look says otherwise ([`SceneLook::ao_strength`]).
+pub const AO_STRENGTH: f32 = 0.85;
+
+/// A far light fixed in the world, like the sun: it lights the faces turned toward it, and what
+/// lies between it and a face casts a shadow there (Preferences › Graphics › Shadows).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyLight {
+    /// Toward the light, in the world.
+    pub toward: Vec3,
+    /// Its share of the light, 0 to 1: a face it doesn't reach (turned away, or in a shadow)
+    /// keeps the rest. How dark a shadow is.
+    pub share: f32,
+    /// How soft its shadows' edges are, 0 (sharp) to 1 (soft).
+    pub softness: f32,
+}
+
+impl KeyLight {
+    /// Toward the light at `azimuth` degrees round the up axis (from the frame's X toward its
+    /// Y) and `elevation` degrees above the ground, in the world whose up is `up`.
+    pub fn direction(up: crate::UpAxis, azimuth: f64, elevation: f64) -> Vec3 {
+        let (a, e) = (azimuth.to_radians(), elevation.to_radians());
+        up.from_frame(Vec3::new(e.cos() * a.cos(), e.cos() * a.sin(), e.sin()))
+    }
+
+    /// The light as the shader can use it: a direction, a share in 0..=1 and a softness in
+    /// 0..=1; `None` for one without a direction or a share (it would light nothing).
+    pub fn checked(&self) -> Option<KeyLight> {
+        let toward = self.toward.normalized().filter(|t| t.is_finite())?;
+        let unit = |x: f32| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+        let share = unit(self.share);
+        (share > 0.0).then_some(KeyLight { toward, share, softness: unit(self.softness) })
+    }
+}
+
+/// The ground the model stands on, which the viewport draws only where the model darkens it:
+/// its occlusion and the key light's shadows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    /// The shown bodies' box in the camera's Z-up frame (the ground is its XY plane).
+    pub bounds: crate::vec::Bounds,
+    /// The ground's height in that frame.
+    pub height: f64,
+    /// The key light's shadows fall on it (the view's Ground shadow switch); without, it takes
+    /// only the model's occlusion.
+    pub shadows: bool,
 }
 
 impl Default for SceneLook {
     fn default() -> Self {
-        SceneLook { studio: false, dark_parts: false, up: Vec3::Z, ao_radius: 0.0, outline: true, ssaa: 1.0 }
+        SceneLook {
+            studio: false,
+            dark_parts: false,
+            up: Vec3::Z,
+            ao_radius: 0.0,
+            outline: true,
+            ssaa: 1.0,
+            ao_strength: AO_STRENGTH,
+            key: None,
+            ground: None,
+        }
     }
 }
 
@@ -230,4 +293,54 @@ pub fn png(w: usize, h: usize, rgba: Vec<u8>) -> Option<Vec<u8>> {
     let mut buf = std::io::Cursor::new(Vec::new());
     img.write_to(&mut buf, image::ImageFormat::Png).ok()?;
     Some(buf.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AO_STRENGTH, KeyLight, SceneLook};
+    use crate::UpAxis;
+    use crate::vec::Vec3Ops;
+    use solidcore_record::Vec3;
+
+    /// A picture's look by default is the look of old: no key light, no ground, occlusion as dark
+    /// as it always was.
+    #[test]
+    fn the_default_look_has_no_key_light_or_ground() {
+        let look = SceneLook::default();
+        assert_eq!((look.key, look.ground, look.ao_strength), (None, None, AO_STRENGTH));
+        assert_eq!(AO_STRENGTH, 0.85);
+    }
+
+    /// Azimuth turns round the up axis from the frame's X toward its Y, elevation lifts toward up,
+    /// whichever axis is up.
+    #[test]
+    fn the_key_light_points_where_its_angles_say_in_both_up_axes() {
+        let near = |a: Vec3, b: Vec3| (a - b).len() < 1e-9;
+        assert!(near(KeyLight::direction(UpAxis::Z, 0.0, 0.0), Vec3::X));
+        assert!(near(KeyLight::direction(UpAxis::Z, 90.0, 0.0), Vec3::Y));
+        assert!(near(KeyLight::direction(UpAxis::Z, 123.0, 90.0), Vec3::Z));
+        assert!(near(KeyLight::direction(UpAxis::Y, 0.0, 90.0), Vec3::Y));
+        assert!(near(KeyLight::direction(UpAxis::Y, 90.0, 0.0), UpAxis::Y.from_frame(Vec3::Y)));
+        let d = KeyLight::direction(UpAxis::Z, 300.0, 55.0);
+        assert!((d.len() - 1.0).abs() < 1e-12 && (d.z - 55f64.to_radians().sin()).abs() < 1e-12);
+    }
+
+    /// Hostile values never reach the shader: no direction or no share is no light, the rest is
+    /// clamped into range.
+    #[test]
+    fn a_key_light_is_checked_before_it_is_drawn() {
+        let light = KeyLight { toward: Vec3::new(0.0, 0.0, 2.0), share: 0.5, softness: 0.25 };
+        assert_eq!(light.checked(), Some(KeyLight { toward: Vec3::Z, ..light }));
+        assert_eq!(KeyLight { share: 7.0, softness: -1.0, ..light }.checked(), Some(KeyLight { toward: Vec3::Z, share: 1.0, softness: 0.0 }));
+        assert_eq!(KeyLight { softness: f32::NAN, ..light }.checked().map(|k| k.softness), Some(0.0));
+        for bad in [
+            KeyLight { toward: Vec3::ZERO, ..light },
+            KeyLight { toward: Vec3::new(f64::NAN, 0.0, 1.0), ..light },
+            KeyLight { share: 0.0, ..light },
+            KeyLight { share: f32::NAN, ..light },
+            KeyLight { share: -0.5, ..light },
+        ] {
+            assert_eq!(bad.checked(), None, "{bad:?}");
+        }
+    }
 }

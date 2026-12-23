@@ -1,0 +1,82 @@
+{
+  "en": {
+    "prefs.ambient_occlusion_reach": "Ambient occlusion reach",
+    "prefs.ambient_occlusion_strength": "Ambient occlusion darkness",
+    "prefs.light_azimuth": "Light direction",
+    "prefs.light_elevation": "Light height",
+    "prefs.realtime_shadows": "Shadows from a key light",
+    "prefs.realtime_shadows_help": "A light fixed in the world, like the sun, lights the view and its pictures. Whatever stands between it and a face or the ground casts a soft shadow there. Off: the view is lit as before.",
+    "prefs.shadow_softness": "Shadow softness",
+    "prefs.shadow_strength": "Shadow darkness"
+  },
+  "ar": {
+    "prefs.ambient_occlusion_reach": "مدى الإظلال المحيطي",
+    "prefs.ambient_occlusion_strength": "قتامة الإظلال المحيطي",
+    "prefs.light_azimuth": "اتجاه الضوء",
+    "prefs.light_elevation": "ارتفاع الضوء",
+    "prefs.realtime_shadows": "ظلال من ضوء رئيسي",
+    "prefs.realtime_shadows_help": "ضوء ثابت في العالم، مثل الشمس، يضيء العرض وصوره. كل ما يقع بينه وبين وجه أو الأرض يُلقي هناك ظلًا ناعمًا. عند الإيقاف: يُضاء العرض كما كان من قبل.",
+    "prefs.shadow_softness": "نعومة الظل",
+    "prefs.shadow_strength": "قتامة الظل"
+  },
+  "de": {
+    "prefs.ambient_occlusion_reach": "Reichweite der Umgebungsverdeckung",
+    "prefs.ambient_occlusion_strength": "Stärke der Umgebungsverdeckung",
+    "prefs.light_azimuth": "Lichtrichtung",
+    "prefs.light_elevation": "Lichthöhe",
+    "prefs.realtime_shadows": "Schatten eines Hauptlichts",
+    "prefs.realtime_shadows_help": "Ein in der Welt feststehendes Licht, wie die Sonne, beleuchtet die Ansicht und ihre Bilder. Was zwischen ihm und einer Fläche oder dem Boden steht, wirft dort einen weichen Schatten. Aus: Die Ansicht wird wie bisher beleuchtet.",
+    "prefs.shadow_softness": "Weichheit der Schatten",
+    "prefs.shadow_strength": "Dunkelheit der Schatten"
+  },
+  "he": {
+    "prefs.ambient_occlusion_reach": "טווח ההצללה הסביבתית",
+    "prefs.ambient_occlusion_strength": "עוצמת ההצללה הסביבתית",
+    "prefs.light_azimuth": "כיוון האור",
+    "prefs.light_elevation": "גובה האור",
+    "prefs.realtime_shadows": "צללים מאור ראשי",
+    "prefs.realtime_shadows_help": "אור קבוע בעולם, כמו השמש, מאיר את התצוגה ואת התמונות שלה. כל מה שעומד בינו לבין פאה או הקרקע מטיל שם צל רך. כבוי: התצוגה מוארת כמו קודם.",
+    "prefs.shadow_softness": "רכות הצל",
+    "prefs.shadow_strength": "כהות הצל"
+  },
+  "ja": {
+    "prefs.ambient_occlusion_reach": "アンビエントオクルージョンの範囲",
+    "prefs.ambient_occlusion_strength": "アンビエントオクルージョンの濃さ",
+    "prefs.light_azimuth": "光の方向",
+    "prefs.light_elevation": "光の高さ",
+    "prefs.realtime_shadows": "キーライトの影",
+    "prefs.realtime_shadows_help": "太陽のようにワールドに固定された光がビューとその画像を照らします。光と面または地面の間にあるものが、そこに柔らかい影を落とします。オフ: これまでどおりに照らされます。",
+    "prefs.shadow_softness": "影の柔らかさ",
+    "prefs.shadow_strength": "影の濃さ"
+  },
+  "ko": {
+    "prefs.ambient_occlusion_reach": "앰비언트 오클루전 범위",
+    "prefs.ambient_occlusion_strength": "앰비언트 오클루전 강도",
+    "prefs.light_azimuth": "빛의 방향",
+    "prefs.light_elevation": "빛의 높이",
+    "prefs.realtime_shadows": "주광원의 그림자",
+    "prefs.realtime_shadows_help": "태양처럼 월드에 고정된 빛이 뷰와 그 이미지를 비춥니다. 빛과 면 또는 지면 사이에 있는 것이 그곳에 부드러운 그림자를 드리웁니다. 끄기: 이전처럼 비춥니다.",
+    "prefs.shadow_softness": "그림자 부드러움",
+    "prefs.shadow_strength": "그림자 진하기"
+  },
+  "vi": {
+    "prefs.ambient_occlusion_reach": "Tầm của che khuất môi trường",
+    "prefs.ambient_occlusion_strength": "Độ tối của che khuất môi trường",
+    "prefs.light_azimuth": "Hướng ánh sáng",
+    "prefs.light_elevation": "Độ cao ánh sáng",
+    "prefs.realtime_shadows": "Bóng đổ từ đèn chính",
+    "prefs.realtime_shadows_help": "Một nguồn sáng cố định trong không gian, như mặt trời, chiếu sáng khung nhìn và các hình ảnh của nó. Vật nào nằm giữa nguồn sáng và một mặt hoặc mặt đất sẽ đổ một bóng mềm lên đó. Tắt: khung nhìn được chiếu sáng như trước.",
+    "prefs.shadow_softness": "Độ mềm của bóng",
+    "prefs.shadow_strength": "Độ tối của bóng"
+  },
+  "zh": {
+    "prefs.ambient_occlusion_reach": "环境光遮蔽范围",
+    "prefs.ambient_occlusion_strength": "环境光遮蔽深浅",
+    "prefs.light_azimuth": "光照方向",
+    "prefs.light_elevation": "光照高度",
+    "prefs.realtime_shadows": "主光源阴影",
+    "prefs.realtime_shadows_help": "固定在世界中的光源（如太阳）照亮视图及其图像。位于光源与面或地面之间的物体会在那里投下柔和的阴影。关闭：视图照明与以前相同。",
+    "prefs.shadow_softness": "阴影柔和度",
+    "prefs.shadow_strength": "阴影深浅"
+  }
+}

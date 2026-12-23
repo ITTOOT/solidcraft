@@ -5,9 +5,11 @@
 //! as the viewport's own buffer (see [`super::depth_compare`] and [`super::far_depth`]).
 //! Depth testing chooses the nearest surface; an R32Uint colour attachment stores that depth's
 //! bits for portable integer texel reads. GLSL cannot load from a depth texture, and float
-//! colour attachments are not available on every GL adapter.
+//! colour attachments are not available on every GL adapter. Group 2 also carries the key light's
+//! shadow map and its sampler ([`super::shadow`]), which the lit pass reads beside the occlusion.
 
-use super::{Batches, TriSource, color_layout, depth_compare, far_depth, instance_layout, planned_layout, shared_layout, tri_layout};
+use super::shadow::Shadows;
+use super::{Batches, Frame, TriSource, color_layout, depth_compare, far_depth, instance_layout, planned_layout, shared_layout, tri_layout};
 
 const TERM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
@@ -19,8 +21,9 @@ struct OpaquePipelines {
     instanced_flat: wgpu::RenderPipeline,
 }
 
-/// The maps at their current size. Group 2 of the shader is the depth map and a term: `bind` has
-/// the blurred one for the lit pass, `blur_bind` the raw one for the blur.
+/// The maps at their current size. Group 2 of the shader is the depth map and a term (`bind` has
+/// the blurred one for the lit pass, `blur_bind` the raw one for the blur), then the shadow map
+/// and its sampler.
 pub(super) struct Maps {
     pub bind: wgpu::BindGroup,
     blur_bind: wgpu::BindGroup,
@@ -56,10 +59,38 @@ impl GroundAo {
         Some(Self { bounds, height, up, radius })
     }
 
+    /// The ground under bodies whose box in the camera's Z-up frame is `bounds`, at `height` in
+    /// that frame: its occlusion margin is 4% of their size, as the window's (#3413).
+    pub fn under(bounds: solidcraft_viewport::vec::Bounds, height: f64, up: solidcraft_viewport::UpAxis) -> Option<Self> {
+        Self::new(bounds, height, up, (bounds.diagonal() * 0.04).clamp(1e-4, 1e6) as f32)
+    }
+
     /// Two triangles (168 bytes), extended to cover an optional preview without moving the
     /// existing ground height. Invalid preview bounds are ignored.
     pub fn vertices(&self, preview: Option<solidcraft_viewport::vec::Bounds>) -> Vec<u8> {
         self.vertices_with_radius(preview, self.radius)
+    }
+
+    /// How far past the bodies' box the key light toward `toward` (world) throws their shadows
+    /// on the ground: their height over it, out as far as the light is low (at most twice the
+    /// box's size). 0 for a light at or below the ground, or one without a direction.
+    pub fn shadow_reach(&self, toward: [f32; 3]) -> f32 {
+        use solidcore_record::Vec3;
+        let cam = solidcraft_viewport::Camera { up: self.up, ..Default::default() };
+        let t = cam.to_frame(Vec3::new(f64::from(toward[0]), f64::from(toward[1]), f64::from(toward[2])));
+        let height = (self.bounds.max.z - self.height).max(0.0);
+        let across = t.x.hypot(t.y);
+        if !(t.z > 1e-6 && height.is_finite() && across.is_finite()) {
+            return 0.0;
+        }
+        (height * across / t.z).min(2.0 * self.bounds.diagonal()) as f32
+    }
+
+    /// The margin ([`GroundAo::vertices_with_radius`]) that takes in the shadows the key light
+    /// toward `toward` throws on the ground ([`GroundAo::shadow_reach`]), and at least the margin
+    /// for its occlusion, for a light from straight above.
+    pub fn shadow_radius(&self, toward: [f32; 3]) -> f32 {
+        (self.shadow_reach(toward) * 0.5).max(self.radius)
     }
 
     /// Cover the preview plus the current frame's sampling margin. Invalid radii draw nothing.
@@ -110,9 +141,11 @@ pub(super) struct Resources {
     prepass: OpaquePipelines,
     term: OpaquePipelines,
     blur: wgpu::RenderPipeline,
+    /// The key light's shadow map, bound with the maps.
+    shadows: Shadows,
 }
 
-fn maps(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: [u32; 2]) -> Maps {
+fn maps(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: [u32; 2], shadows: &Shadows) -> Maps {
     let view = |label, format, usage| {
         device
             .create_texture(&wgpu::TextureDescriptor {
@@ -139,6 +172,8 @@ fn maps(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: [u32; 2]) -
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&values) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(term) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&shadows.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&shadows.sampler) },
             ],
         })
     };
@@ -198,7 +233,17 @@ impl Resources {
         };
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sc_ao_maps"),
-            entries: &[entry(0, wgpu::TextureSampleType::Uint), entry(1, wgpu::TextureSampleType::Float { filterable: false })],
+            entries: &[
+                entry(0, wgpu::TextureSampleType::Uint),
+                entry(1, wgpu::TextureSampleType::Float { filterable: false }),
+                entry(2, wgpu::TextureSampleType::Depth),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
         })
     }
 
@@ -285,24 +330,28 @@ impl Resources {
             multiview_mask: None,
             cache: None,
         });
-        let maps = maps(device, &layout, [1, 1]);
-        Self { layout, maps, size: [1, 1], prepass, term, blur }
+        let shadows = Shadows::new(device, uniform, module);
+        let maps = maps(device, &layout, [1, 1], &shadows);
+        Self { layout, maps, size: [1, 1], prepass, term, blur, shadows }
     }
 
+    /// The frame's maps: the key light's shadow map when what it holds changed ([`Shadows`]),
+    /// then, with occlusion on (`frame.ao_radius`), the occlusion of each scene in `layers`.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        radius: f32,
-        size_px: [f32; 2],
+        frame: &Frame,
         reversed: bool,
         layers: &[(&wgpu::BindGroup, &Batches)],
     ) {
+        let remade = self.shadows.prepare(device, encoder, frame, layers);
+        let radius = frame.ao_radius;
         let enabled = radius.is_finite() && radius > 0.0;
         // Bound memory at large window sizes; normalized coordinates also handle downsampling.
-        let size = target_size(enabled, size_px, device.limits().max_texture_dimension_2d);
-        if size != self.size {
-            self.maps = maps(device, &self.layout, size);
+        let size = target_size(enabled, frame.size_px, device.limits().max_texture_dimension_2d);
+        if size != self.size || remade {
+            self.maps = maps(device, &self.layout, size, &self.shadows);
             self.size = size;
         }
         // The blur reads the frame's uniform through the first scene's bind (the model's).
@@ -408,6 +457,29 @@ mod tests {
             assert!(ground.vertices_with_radius(Some(preview), radius).is_empty());
         }
     }
+
+    /// The ground reaches as far past the bodies as the key light throws their shadows: their
+    /// height over it, out as far as the light is low, in either up axis; nothing for a light
+    /// from straight above, at or below the ground, or without a direction.
+    #[test]
+    fn the_ground_reaches_as_far_as_the_shadows_fall() {
+        use solidcore_record::Vec3;
+        let bounds = solidcraft_viewport::vec::Bounds { min: Vec3::ZERO, max: Vec3::new(3.0, 4.0, 12.0) };
+        for up in [solidcraft_viewport::UpAxis::Y, solidcraft_viewport::UpAxis::Z] {
+            let cam = solidcraft_viewport::Camera { up, ..Default::default() };
+            let ground = GroundAo::new(bounds, -2.0, up, 1.0).unwrap();
+            let toward = |v: Vec3| cam.from_frame(v).to_f32();
+            // 45 degrees: as far out as the top stands over the ground (14).
+            assert!((ground.shadow_reach(toward(Vec3::new(1.0, 0.0, 1.0))) - 14.0).abs() < 1e-4);
+            assert_eq!(ground.shadow_reach(toward(Vec3::Z)), 0.0);
+            assert_eq!(ground.shadow_reach(toward(Vec3::X)), 0.0);
+            assert_eq!(ground.shadow_reach(toward(-Vec3::Z)), 0.0);
+            assert_eq!(ground.shadow_reach([f32::NAN; 3]), 0.0);
+            // A grazing light reaches no further than twice the box's size.
+            assert!((ground.shadow_reach(toward(Vec3::new(1.0, 0.0, 1e-4))) as f64 - 2.0 * bounds.diagonal()).abs() < 1e-3);
+        }
+    }
+
     #[test]
     fn depth_map_is_bounded_and_released_when_disabled() {
         assert_eq!(target_size(true, [6000.0, 3000.0], 8192), [2048, 1024]);

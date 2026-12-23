@@ -65,6 +65,8 @@ fn flips_reuse_the_model_and_only_switch_shadow_visibility() {
         let mut app = app();
         app.ui.ground_shadow = shadow;
         app.preferences.ambient_occlusion = ao;
+        // The ground shadow's soft patch: drawn without the key light's shadows.
+        app.preferences.realtime_shadows = false;
         frame(&mut app, &ctx);
         let model_key = app.viewport.key;
         let above = app.viewport.sketch_slot.lock().unwrap().take().unwrap();
@@ -182,6 +184,8 @@ fn active_assembly_membership_is_reused_and_follows_edits_and_activation() {
 #[test]
 fn opening_does_not_draw_bodies_before_their_meshes_are_shown() {
     let mut app = app();
+    // The ground shadow's soft patch: drawn without the key light's shadows.
+    app.preferences.realtime_shadows = false;
     assert!(!app.session.world_state().unwrap().bodies.is_empty());
     crate::open_meshing::start(&mut app, None);
     assert!(crate::open_meshing::shown_world(&app).bodies.is_empty());

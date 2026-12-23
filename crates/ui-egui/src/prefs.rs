@@ -918,6 +918,40 @@ pub fn dimension_text_scale(p: &Prefs) -> f32 {
     if accepted::dimension_text_scale(p) { p.dimension_text_scale } else { 1.0 }
 }
 
+/// How far ambient occlusion reaches by default: 4% of the size of what the view draws.
+pub const AO_REACH: f32 = 0.04;
+
+/// Preferences › Graphics' light and occlusion, as the view draws them: each preference, or its
+/// default when a saved value is outside the accepted range (a hand edit).
+pub fn ambient_occlusion_strength(p: &Prefs) -> f32 {
+    if accepted::ambient_occlusion_strength(p) { p.ambient_occlusion_strength } else { Prefs::default().ambient_occlusion_strength }
+}
+
+/// [`ambient_occlusion_strength`]'s reach, as a share of the size of what the view draws.
+pub fn ambient_occlusion_reach(p: &Prefs) -> f32 {
+    if accepted::ambient_occlusion_reach(p) { p.ambient_occlusion_reach } else { AO_REACH }
+}
+
+/// The key light's share of the light ([`ambient_occlusion_strength`]'s rule).
+pub fn shadow_strength(p: &Prefs) -> f32 {
+    if accepted::shadow_strength(p) { p.shadow_strength } else { Prefs::default().shadow_strength }
+}
+
+/// How soft the key light's shadows are ([`ambient_occlusion_strength`]'s rule).
+pub fn shadow_softness(p: &Prefs) -> f32 {
+    if accepted::shadow_softness(p) { p.shadow_softness } else { Prefs::default().shadow_softness }
+}
+
+/// Where the key light stands round the up axis, in degrees ([`ambient_occlusion_strength`]'s rule).
+pub fn light_azimuth(p: &Prefs) -> f32 {
+    if accepted::light_azimuth(p) { p.light_azimuth } else { Prefs::default().light_azimuth }
+}
+
+/// How high the key light stands, in degrees ([`ambient_occlusion_strength`]'s rule).
+pub fn light_elevation(p: &Prefs) -> f32 {
+    if accepted::light_elevation(p) { p.light_elevation } else { Prefs::default().light_elevation }
+}
+
 /// The colour a sketch dimension draws its lines, arrows and value in: the user's colour when set,
 /// else the theme's colour for a driving dimension or, when `driven`, its driven-dimension colour.
 /// Selection, hover and conflicts are drawn by their own colours before this is consulted.
@@ -1229,10 +1263,31 @@ preference_settings! {
     graphics_backend: String = "auto".into(), PAGE_GRAPHICS;
     /// Exact graphics adapter name; empty selects automatically on the next start.
     graphics_adapter: String = String::new(), PAGE_GRAPHICS;
-    /// Soft contact shading in the GPU viewport; optional and applied immediately.
-    ambient_occlusion: bool = false, PAGE_GRAPHICS;
+    /// Soft contact shading in the GPU viewport, applied immediately. On by default with the key
+    /// light's shadows (`realtime_shadows`); off is the look before them (and the Performance
+    /// preset's).
+    ambient_occlusion: bool = true, PAGE_GRAPHICS;
     /// Restore the shadow plane at the lowest visible body, including above the origin (#9838).
     ground_shadow_follows_model: bool = false, PAGE_GRAPHICS => check_id("prefs.ground_shadow_follows_model");
+    /// How dark full ambient occlusion is, 0 to 1: darker by default than before it could be
+    /// chosen ([`solidcraft_viewport::AO_STRENGTH`]), so it shows beside the key light.
+    ambient_occlusion_strength: f32 = 1.0, PAGE_GRAPHICS, accept(0.0..=1.0) => slider("prefs.ambient_occlusion_strength", 0.0..=1.0, 0.05, |v| format!("{:.0}%", v * 100.0), "prefs:ambient_occlusion_strength");
+    /// How far ambient occlusion reaches, as a share of the size of what the view draws: 4%, as
+    /// it always did, by default.
+    ambient_occlusion_reach: f32 = AO_REACH, PAGE_GRAPHICS, accept(0.005..=0.2) => slider("prefs.ambient_occlusion_reach", 0.005..=0.2, 0.005, |v| format!("{:.1}%", v * 100.0), "prefs:ambient_occlusion_reach");
+    /// A key light fixed in the world, like the sun, lights the GPU viewport and its pictures,
+    /// and what stands between it and a face, or the ground, casts a soft shadow there. On by
+    /// default (safe graphics mode and Wireframe draw none); off: lit as before, with the ground
+    /// shadow's soft patch.
+    realtime_shadows: bool = true, PAGE_GRAPHICS => check_id("prefs.realtime_shadows");
+    /// How dark the key light's shadows are: its share of the light.
+    shadow_strength: f32 = 0.5, PAGE_GRAPHICS, accept(0.05..=1.0) => slider("prefs.shadow_strength", 0.05..=1.0, 0.05, |v| format!("{:.0}%", v * 100.0), "prefs:shadow_strength");
+    /// How soft the shadows' edges are, 0 (sharp) to 1.
+    shadow_softness: f32 = 0.35, PAGE_GRAPHICS, accept(0.0..=1.0) => slider("prefs.shadow_softness", 0.0..=1.0, 0.05, |v| format!("{:.0}%", v * 100.0), "prefs:shadow_softness");
+    /// Where the key light stands round the up axis: degrees from X toward Y.
+    light_azimuth: f32 = 240.0, PAGE_GRAPHICS, accept(0.0..=360.0) => slider("prefs.light_azimuth", 0.0..=360.0, 5.0, |v| format!("{v:.0}°"), "prefs:light_azimuth");
+    /// How high the key light stands: degrees above the ground.
+    light_elevation: f32 = 55.0, PAGE_GRAPHICS, accept(5.0..=90.0) => slider("prefs.light_elevation", 5.0..=90.0, 1.0, |v| format!("{v:.0}°"), "prefs:light_elevation");
     /// Shade the viewport in linear light with a sky fill, so dark parts keep their shape
     /// (#7974). Off by default: the viewport shades as it always has.
     dark_parts_shading: bool = false, PAGE_GRAPHICS => check_id("prefs.dark_parts_shading");
@@ -4623,6 +4678,15 @@ fn prepare_preferences(
     }
     if !accepted::dimension_text_scale(&new) {
         return Err("`dimension_text_scale` must be 0.5…2.5".into());
+    }
+    if !accepted::ambient_occlusion_strength(&new) || !accepted::ambient_occlusion_reach(&new) {
+        return Err("`ambient_occlusion_strength` must be 0…1 and `ambient_occlusion_reach` 0.005…0.2".into());
+    }
+    if !accepted::shadow_strength(&new) || !accepted::shadow_softness(&new) {
+        return Err("`shadow_strength` must be 0.05…1 and `shadow_softness` 0…1".into());
+    }
+    if !accepted::light_azimuth(&new) || !accepted::light_elevation(&new) {
+        return Err("`light_azimuth` must be 0…360 and `light_elevation` 5…90 (degrees)".into());
     }
     let new = migrate(new);
     crate::plugins::host_limits(&new).validate().map_err(|e| format!("plugin_max_fuel / plugin_max_memory_mib: {e}"))?;
@@ -12757,6 +12821,7 @@ mod ambient_occlusion_tests {
         h.app.preferences.ambient_occlusion = true;
         h.app.preferences.dark_parts_shading = true;
         h.app.preferences.viewport_material_finish = true;
+        h.app.preferences.realtime_shadows = true;
         let full = |app: &SolveApp| {
             [
                 crate::safe_graphics::ambient_occlusion(app),
@@ -12764,12 +12829,13 @@ mod ambient_occlusion_tests {
                 crate::safe_graphics::material_finish(app),
                 crate::safe_graphics::blur(app),
                 crate::safe_graphics::path_tracer(app),
+                crate::safe_graphics::realtime_shadows(app),
             ]
         };
-        assert_eq!(full(&h.app), [true; 5], "full graphics draws what the settings ask for");
+        assert_eq!(full(&h.app), [true; 6], "full graphics draws what the settings ask for");
         let saved = h.app.prefs();
         h.app.safe_graphics = true;
-        assert_eq!(full(&h.app), [false; 5], "ambient occlusion, dark parts shading, studio finish, blur, path tracer");
+        assert_eq!(full(&h.app), [false; 6], "ambient occlusion, dark parts shading, studio finish, blur, path tracer, shadows");
         assert_eq!(h.app.prefs(), saved, "the saved settings are untouched");
         let mut restored = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
         restored.load_prefs(&saved);
@@ -12819,11 +12885,60 @@ mod ambient_occlusion_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The key light's shadows and the occlusion's darkness and reach: on by default (also for
+    /// settings saved before they existed), the occlusion darker than before, and the old look
+    /// one setting away; the control channel sets them, refuses values out of range, and a
+    /// hand-edited value out of range reads as the default; the Graphics page shows the switch.
+    #[test]
+    fn shadows_and_occlusion_are_on_by_default_and_refuse_bad_values() {
+        let saved_before: Prefs = serde_json::from_value(json!({"msaa": 4})).unwrap();
+        assert!(saved_before.realtime_shadows && saved_before.ambient_occlusion, "on by default");
+        assert_eq!((ambient_occlusion_strength(&saved_before), ambient_occlusion_reach(&saved_before)), (1.0, 0.04));
+        let old_look: Prefs =
+            serde_json::from_value(json!({"realtime_shadows": false, "ambient_occlusion": false, "ambient_occlusion_strength": 0.85})).unwrap();
+        assert!(!old_look.realtime_shadows && !old_look.ambient_occlusion);
+        assert_eq!(ambient_occlusion_strength(&old_look), solidcraft_viewport::AO_STRENGTH, "as dark as it always was");
+        let mut h = crate::scenario::Harness::new();
+        h.call("ui.prefs", json!({"realtime_shadows": false}));
+        assert!(!h.app.preferences.realtime_shadows);
+        let reply = h.call("ui.prefs", json!({"realtime_shadows": true, "shadow_strength": 0.6, "light_azimuth": 30, "light_elevation": 70}));
+        assert!(reply["error"].is_null(), "{reply}");
+        assert!(h.app.preferences.realtime_shadows);
+        assert_eq!((shadow_strength(&h.app.preferences), light_azimuth(&h.app.preferences), light_elevation(&h.app.preferences)), (0.6, 30.0, 70.0));
+        for bad in [
+            json!({"shadow_strength": 0.0}),
+            json!({"shadow_softness": 1.5}),
+            json!({"light_azimuth": -10}),
+            json!({"light_elevation": 2}),
+            json!({"ambient_occlusion_strength": 1.2}),
+            json!({"ambient_occlusion_reach": 0.5}),
+        ] {
+            let reply = h.call("ui.prefs", bad.clone());
+            assert!(!reply["error"].is_null(), "{bad} was taken: {reply}");
+        }
+        assert_eq!(shadow_strength(&h.app.preferences), 0.6, "a refused change changes nothing");
+        let hand_edited: Prefs =
+            serde_json::from_value(json!({"shadow_softness": 7.0, "light_elevation": -4.0, "ambient_occlusion_reach": 9.0, "ambient_occlusion_strength": -1.0}))
+                .unwrap();
+        let d = Prefs::default();
+        assert_eq!(
+            (shadow_softness(&hand_edited), light_elevation(&hand_edited), ambient_occlusion_reach(&hand_edited), ambient_occlusion_strength(&hand_edited)),
+            (d.shadow_softness, d.light_elevation, AO_REACH, d.ambient_occlusion_strength)
+        );
+        h.call("ui.prefs", json!({"open":"Graphics"}));
+        super::reveal_preference(&mut h, "prefs:realtime_shadows");
+        assert!(crate::scenario::handle_at("prefs:realtime_shadows").is_some());
+        h.call("ui.prefs", json!({"button":"cancel"}));
+    }
+
     #[test]
     fn ambient_occlusion_is_optional_persistent_and_cancelable() {
-        let old: Prefs = serde_json::from_value(json!({"msaa": 4})).unwrap();
+        let old: Prefs = serde_json::from_value(json!({"msaa": 4, "ambient_occlusion": false})).unwrap();
         assert!(!old.ambient_occlusion);
         let mut h = crate::scenario::Harness::new();
+        // On by default: start from it off, as settings saved with it off keep it.
+        h.call("ui.prefs", json!({"ambient_occlusion": false}));
+        assert!(!h.app.preferences.ambient_occlusion);
         let camera = h.app.cam;
         let design = h.app.session.doc.to_json();
         h.call("ui.prefs", json!({"open":"Graphics"}));
@@ -12839,7 +12954,7 @@ mod ambient_occlusion_tests {
         h.call("ui.prefs", json!({"open":"Graphics", "ambient_occlusion":true}));
         h.call("ui.prefs", json!({"button":"apply"}));
         h.call("ui.prefs", json!({"button":"defaults"}));
-        assert!(!h.app.preferences.ambient_occlusion);
+        assert!(h.app.preferences.ambient_occlusion, "on by default");
         h.call("ui.prefs", json!({"button":"cancel"}));
         assert!(h.app.preferences.ambient_occlusion);
         h.call("engine.execute", json!({"command":"view.ambient_occlusion","params":{"enabled":false}}));
@@ -13195,6 +13310,10 @@ mod graphics_preset_tests {
     #[test]
     fn quality_selector_enables_ao_and_supports_persistence_and_cancel() {
         let mut h = crate::scenario::Harness::new();
+        // The defaults draw occlusion at normal quality, no preset's mix: start from Performance.
+        assert_eq!(graphics_preset(&h.app.preferences), "custom");
+        h.call("engine.execute", json!({"command":"view.graphics_preset","params":{"preset":"performance"}}));
+        assert_eq!(graphics_preset(&h.app.preferences), "performance");
         let camera = h.app.cam;
         let design = h.app.session.doc.to_json();
         let msaa = h.app.preferences.msaa;
@@ -13240,7 +13359,8 @@ mod graphics_preset_tests {
         assert_eq!(graphics_preset(&restored.preferences), "quality");
         h.call("ui.prefs", json!({"open":"Graphics"}));
         h.call("ui.prefs", json!({"button":"defaults"}));
-        assert_eq!(graphics_preset(&h.app.preferences), "performance");
+        assert_eq!(graphics_preset(&h.app.preferences), "custom", "the defaults: occlusion on at normal quality");
+        assert!(h.app.preferences.ambient_occlusion && h.app.preferences.realtime_shadows);
         h.call("ui.prefs", json!({"button":"ok"}));
         assert_eq!(h.app.preferences.msaa, msaa);
         assert_eq!(h.app.cam, camera);
