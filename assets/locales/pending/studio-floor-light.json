@@ -1,0 +1,10 @@
+{
+  "en": {
+    "prefs.studio_floor_light": "Light the studio from its floor too",
+    "prefs.studio_floor_light_help": "Bare metal shows a pale floor and walls instead of near black, and shadows are lighter and softer. Off: the studio lights alone, as before. Used from the next start"
+  },
+  "de": {
+    "prefs.studio_floor_light": "Studio auch vom Boden beleuchten",
+    "prefs.studio_floor_light_help": "Blankes Metall spiegelt einen hellen Boden und helle Wände statt fast schwarz zu sein, und Schatten sind heller und weicher. Aus: nur die Studiolampen, wie bisher. Gilt ab dem nächsten Start"
+  }
+}

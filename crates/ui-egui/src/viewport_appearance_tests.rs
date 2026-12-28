@@ -606,7 +606,11 @@ fn the_ambient_occlusion_radius_follows_what_is_drawn() {
     assert_eq!(super::ao_radius(&app), 2.0, "the preview's box, its diagonal 50");
     app.preview.bounds = Aabb3::EMPTY;
     app.run("solid.box", json!({"length": 300, "width": 400, "height": 0.001})).unwrap();
+    app.cam.distance = 2000.0;
     assert!((super::ao_radius(&app) - 20.0).abs() < 1e-3, "the body's box");
+    let near = 100.0;
+    app.cam.distance = near;
+    assert!(f64::from(super::ao_radius(&app)) < app.cam.half_height() * 0.13, "a close view: no more than a share of what it shows");
     app.ui.visual_style = 2;
     assert_eq!(super::ao_radius(&app), 0.0, "wireframe");
     app.ui.visual_style = 0;

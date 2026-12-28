@@ -277,7 +277,7 @@ fn keyed() -> bool {
 /// comparison sampler. The point is moved out along its normal first, more where the light
 /// grazes the face, so a face does not shadow itself.
 fn sun_light(p: vec3<f32>, n: vec3<f32>) -> f32 {
-    let taps = u32(clamp(u.shadow.x, 0.0, 32.0));
+    let taps = u32(clamp(u.shadow.x, 0.0, 64.0));
     let size = vec2<f32>(textureDimensions(shadow_map));
     if (taps == 0u || size.x < 2.0 || size.y < 2.0) { return 1.0; }
     // A texel of the map in the world, and the filter's disc on the map.
@@ -295,6 +295,7 @@ fn sun_light(p: vec3<f32>, n: vec3<f32>) -> f32 {
     // (the ground under a model standing above it) is as deep as the map goes.
     let slope = min(across / max(abs(nl), 0.2), 5.0);
     let depth = min(q.z - texel * (1.0 + u.soft.x * slope) / max(u.shadow.w, 1e-6), 1.0);
+    if (u.soft.z > 0.0) { return spread_light(q.z, uv, n, nl, texel, half, taps); }
     var lit = 0.0;
     for (var k = 0u; k < taps; k = k + 1u) {
         let f = sqrt((f32(k) + 0.5) / f32(taps));
@@ -302,6 +303,62 @@ fn sun_light(p: vec3<f32>, n: vec3<f32>) -> f32 {
         lit = lit + textureSampleCompareLevel(shadow_map, shadow_s, uv + vec2<f32>(cos(a), sin(a)) * f * radius, depth);
     }
     return lit / f32(taps);
+}
+
+/// How many places the shadow's search looks at, how many distances it tells apart at each, and
+/// how much nearer the nearest of them is than the farthest.
+const SEEK: u32 = 12u;
+const SEEK_STEPS: u32 = 3u;
+const SEEK_SPAN: f32 = 64.0;
+
+/// One lookup of the shadow map `at` texels from `uv`, kept on the plane of the face (`slope`: how
+/// much deeper the face runs per unit across the light's rays, both ways), so a wide disc does not
+/// find the face itself; blocked only by what stands more than `gap` (world) in front of it.
+fn sun_tap(z: f32, uv: vec2<f32>, at: vec2<f32>, slope: vec2<f32>, texel: f32, half: vec2<f32>, gap: f32) -> f32 {
+    let across = at * texel;
+    let depth = min(z + (dot(across, slope) - texel * 1.5 - gap) / max(u.shadow.w, 1e-6), 1.0);
+    return textureSampleCompareLevel(shadow_map, shadow_s, uv + vec2<f32>(across.x, -across.y) / (2.0 * half), depth);
+}
+
+/// `sun_light` with an edge that widens with the distance to what casts the shadow, as a real
+/// lamp's does: crisp where a foot stands on the floor, gone from a beam high under the roof. The
+/// map answers only whether something stands in front of a depth (a depth texture cannot be read
+/// on GL), so the search asks at several depths (`SEEK`), each place its own, and takes the mean
+/// distance (as a power of `SEEK_SPAN`). Most points are fully lit or fully dark and stop after it.
+fn spread_light(z: f32, uv: vec2<f32>, n: vec3<f32>, nl: f32, texel: f32, half: vec2<f32>, taps: u32) -> f32 {
+    if (nl <= 0.0) { return 1.0; } // turned away: the key light gives it nothing anyway
+    let x = normalize(vec3<f32>(u.light_vp[0].x, u.light_vp[1].x, u.light_vp[2].x));
+    let y = normalize(vec3<f32>(u.light_vp[0].y, u.light_vp[1].y, u.light_vp[2].y));
+    let slope = clamp(vec2<f32>(dot(n, x), dot(n, y)) / max(nl, 0.05), vec2<f32>(-6.0), vec2<f32>(6.0));
+    let widest = max(u.soft.w, u.soft.x);
+    let farthest = widest * texel / u.soft.z;
+    var hits = 0.0;
+    var far = 0.0;
+    for (var k = 0u; k < SEEK; k = k + 1u) {
+        let part = (f32(k) + 0.5) / f32(SEEK);
+        let a = f32(k) * 2.39996323;
+        let at = vec2<f32>(cos(a), sin(a)) * (widest * pow(part, 0.8));
+        let hit = 1.0 - sun_tap(z, uv, at, slope, texel, half, 0.0);
+        hits = hits + hit;
+        if (hit <= 0.0) { continue; }
+        for (var j = 0u; j < SEEK_STEPS; j = j + 1u) {
+            let step = (f32(j) + fract(f32(k) * 0.61803399 + 0.5)) / f32(SEEK_STEPS);
+            far = far + hit * (1.0 - sun_tap(z, uv, at, slope, texel, half, farthest * pow(SEEK_SPAN, step - 1.0))) / f32(SEEK_STEPS);
+        }
+    }
+    var radius = u.soft.x;
+    var count = taps;
+    if (hits <= 0.0 || hits >= f32(SEEK)) {
+        count = 6u;
+    } else {
+        radius = clamp(widest * pow(SEEK_SPAN, far / hits - 1.0), u.soft.x, widest);
+    }
+    var lit = 0.0;
+    for (var k = 0u; k < count; k = k + 1u) {
+        let a = f32(k) * 2.39996323;
+        lit = lit + sun_tap(z, uv, vec2<f32>(cos(a), sin(a)) * (radius * sqrt((f32(k) + 0.5) / f32(count))), slope, texel, half, 0.0);
+    }
+    return lit / f32(count);
 }
 
 /// The key light reaching an opaque face's fragment (`sun_light`), its normal turned toward the
@@ -316,10 +373,13 @@ fn face_sun(i: TOut) -> f32 {
 /// A face's light under the key light: what it had without one (`light`) keeps 1 - share, and the
 /// key gives its share as squarely as the face `n` turns toward it, as bright as `U.key` is long,
 /// where it reaches the face (`sun`). Without a key light, `light` as it is.
+/// The studio's floor and walls light a face the key light does not reach too, so a full shadow
+/// takes only this much of the key's share away (1 in the bare studio, `set_floor_light` off).
+const SHADOW_DEPTH: f32 = 0.85;
 fn keyed_light(light: vec3<f32>, key: vec3<f32>, n: vec3<f32>, sun: f32) -> vec3<f32> {
     if (!keyed()) { return light; }
     let s = clamp(u.key.w, 0.0, 1.0);
-    return light * (1.0 - s) + key * (s * length(u.key.xyz) * max(dot(n, normalize(u.key.xyz)), 0.0) * sun);
+    return light * (1.0 - s * SHADOW_DEPTH) + key * (s * length(u.key.xyz) * max(dot(n, normalize(u.key.xyz)), 0.0) * sun);
 }
 
 /// The fragment of a flat-shaded placement as the other triangles' fragments are: its normal
@@ -606,7 +666,7 @@ fn fs_ground_ao(i: TOut) -> @location(0) vec4<f32> {
     let ao = occlusion(i);
     var seen = ao;
     if (keyed() && u.soft.y > 0.5) {
-        let s = clamp(u.key.w, 0.0, 1.0);
+        let s = clamp(u.key.w, 0.0, 1.0) * SHADOW_DEPTH;
         seen = ao * (1.0 - s) + s * sun_light(i.wp, normalize(i.n));
     }
     return vec4<f32>(0.0, 0.0, 0.0, 1.0 - seen);
@@ -965,7 +1025,7 @@ fn finishes() -> bool {
 /// The specular map's mips (`SPECULAR_LEVELS`; WebGL2 cannot ask a texture for its count).
 const STUDIO_MIPS: f32 = 6.0;
 /// model-viewer's exposure for its neutral room under Khronos PBR Neutral (`COMMERCE_EXPOSURE`).
-const STUDIO_EXPOSURE: f32 = 1.3;
+const STUDIO_EXPOSURE: f32 = 0.86;
 
 /// Where the direction `d` (in the studio's frame, y up) lands on its equirectangular maps.
 fn studio_uv(d: vec3<f32>) -> vec2<f32> {

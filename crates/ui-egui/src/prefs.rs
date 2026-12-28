@@ -1294,6 +1294,9 @@ preference_settings! {
     /// Opaque bodies are lit by a soft studio in the viewport: metal and glossy appearances (PBR)
     /// reflect it, other bodies get a satin finish. Off: shaded flat in their colour, as before.
     viewport_material_finish: bool = true, PAGE_GRAPHICS => check_id("prefs.viewport_material_finish");
+    /// The studio's floor and walls light bodies too, so bare metal is not black and shadows are
+    /// lighter and softer. Off: the studio's lights alone, as before. Used from the next start.
+    studio_floor_light: bool = true, PAGE_GRAPHICS => check_id("prefs.studio_floor_light");
     /// Optional schematic markings on threaded cylindrical walls; off for new and older preferences.
     cosmetic_threads: bool = false, PAGE_GRAPHICS;
     /// A section hatches each cut body its own way (the default), or every one alike, in the cap

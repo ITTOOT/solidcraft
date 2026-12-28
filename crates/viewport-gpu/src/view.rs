@@ -2900,6 +2900,19 @@ fn access_texture(device: &wgpu::Device, queue: Option<&wgpu::Queue>, bgl: &wgpu
 
 pub const SHADER: &str = include_str!("../shaders/viewport.wgsl");
 
+/// What the shader says for the studio with its floor lit, and for the bare one
+/// ([`crate::set_floor_light`] off): full shadows and model-viewer's exposure, as before.
+const STUDIO_LINES: [(&str, &str); 2] = [
+    ("const SHADOW_DEPTH: f32 = 0.85;", "const SHADOW_DEPTH: f32 = 1.0;"),
+    ("const STUDIO_EXPOSURE: f32 = 0.86;", "const STUDIO_EXPOSURE: f32 = 1.3;"),
+];
+
+/// The viewport's shader for the studio in use, `lit` from its floor too or bare.
+fn studio_source(lit: bool) -> String {
+    let source = format!("{SHADER}\n{}", pbr::SOURCE);
+    if lit { source } else { STUDIO_LINES.iter().fold(source, |s, (lit, bare)| s.replace(lit, bare)) }
+}
+
 /// The layout of group 0 (the uniform, a palette and its materials, the studio) with the studio
 /// every group-0 bind group carries.
 pub(crate) struct Group0 {
@@ -3067,7 +3080,7 @@ impl Renderer {
     /// kind. When the two differ (a 1× window pass with no depth, say, and a multisampled scene
     /// target), the scene is always drawn offscreen and blitted into the window's pass.
     pub fn with_window_target(device: &wgpu::Device, t: GpuTarget, window: GpuTarget, tess: Option<crate::TessGpu>) -> Self {
-        let source = format!("{SHADER}\n{}", pbr::SOURCE);
+        let source = studio_source(crate::environment::floor_light());
         let module =
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sc_viewport"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let studio_layout = Environment::layout_entries();
@@ -5466,6 +5479,19 @@ mod tests {
         let previous = super::frame_key(&frame);
         frame.product_lights = Some(Vec::new());
         assert_ne!(super::frame_key(&frame), previous);
+    }
+
+    /// The bare studio differs from the lit one in exactly the lines named, so turning the floor's
+    /// light off draws as before it was added.
+    #[test]
+    fn the_bare_studio_changes_only_its_named_lines() {
+        let lit = super::studio_source(true);
+        for (now, before) in super::STUDIO_LINES {
+            assert_eq!(lit.matches(now).count(), 1, "{now}");
+            assert!(!lit.contains(before), "{before}");
+        }
+        let bare = super::studio_source(false);
+        assert_eq!(lit.lines().zip(bare.lines()).filter(|(a, b)| a != b).count(), super::STUDIO_LINES.len());
     }
 
     /// The viewport's shader translates to GL's GLSL (desktop 3.30, and WebGL 2's ES 3.00), so the

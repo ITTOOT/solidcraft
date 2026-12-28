@@ -20,10 +20,19 @@ use super::{Batches, Frame, InstanceLook, TriClass, color_layout, instance_layou
 /// The shadow map's side in texels (the device's largest texture, where that is smaller).
 pub const SHADOW_MAP: u32 = 4096;
 /// Taps on the filter's disc for each point looked up.
-pub const SHADOW_TAPS: u32 = 16;
+pub const SHADOW_TAPS: u32 = 40;
+/// The same in the bare studio, whose filter is narrower ([`crate::set_floor_light`] off).
+const SHADOW_TAPS_BARE: u32 = 16;
 /// The filter's radius in texels without softness, and what full softness adds to it.
 const SHARPEST: f32 = 0.75;
-const SOFTER: f32 = 6.0;
+const SOFTER: f32 = 1.5;
+/// How much wider a shadow's edge gets per unit of distance to what casts it, without softness and
+/// what full softness adds (`spread_light` in the shader), and the widest it gets, in texels.
+const SPREAD: f32 = 0.06;
+const SPREADS: f32 = 0.4;
+const WIDEST: f32 = 64.0;
+/// The same in the bare studio, as before ([`crate::set_floor_light`] off).
+const SOFTER_BARE: f32 = 6.0;
 /// How bright the key light may get beside the studio's light on a face turned up: it lights the
 /// ground as brightly as the studio did (1 / sine of its elevation), up to this for a low light.
 const BRIGHTEST: f32 = 1.5;
@@ -131,7 +140,7 @@ pub(crate) fn light_space(lighting: &Lighting) -> Option<LightSpace> {
     }
     // Room for the filter's widest disc and a texel's rounding at the edges, and a little depth
     // in front of the nearest caster and behind the farthest (the ground lies just under it).
-    let pad = largest * f64::from(SHARPEST + SOFTER + 2.0) / f64::from(SHADOW_MAP);
+    let pad = largest * f64::from(WIDEST + 2.0) / f64::from(SHADOW_MAP);
     let half = [extent[0] * 0.5 + pad, extent[1] * 0.5 + pad];
     let centre = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5];
     let near = max[2] + largest * 0.01;
@@ -145,6 +154,12 @@ pub(crate) fn light_space(lighting: &Lighting) -> Option<LightSpace> {
     let view_proj: [[f32; 4]; 4] = std::array::from_fn(|c| std::array::from_fn(|r| rows[r][c] as f32));
     let finite = view_proj.iter().flatten().all(|v| v.is_finite());
     finite.then_some(LightSpace { view_proj, half: [half[0] as f32, half[1] as f32], depth: depth as f32 })
+}
+
+/// The filter's taps in the studio in use: enough that a thin rod's soft shadow does not break up
+/// into stripes over the wider disc.
+fn taps() -> u32 {
+    if crate::environment::floor_light() { SHADOW_TAPS } else { SHADOW_TAPS_BARE }
 }
 
 /// The shader's key light words for `lighting`: its shadow map's projection (`U.light_vp`), the
@@ -166,9 +181,13 @@ pub(super) fn uniform_words(lighting: &Lighting) -> [f32; 28] {
     }
     v[16..20].copy_from_slice(&[(t.x * bright) as f32, (t.y * bright) as f32, (t.z * bright) as f32, lighting.share.clamp(0.0, 1.0)]);
     if let Some(s) = space {
-        v[20..24].copy_from_slice(&[SHADOW_TAPS as f32, s.half[0], s.half[1], s.depth]);
+        v[20..24].copy_from_slice(&[taps() as f32, s.half[0], s.half[1], s.depth]);
         let soft = if lighting.softness.is_finite() { lighting.softness.clamp(0.0, 1.0) } else { 0.0 };
-        v[24] = SHARPEST + SOFTER * soft;
+        v[24] = SHARPEST + if crate::environment::floor_light() { SOFTER } else { SOFTER_BARE } * soft;
+        if crate::environment::floor_light() {
+            v[26] = SPREAD + SPREADS * soft;
+            v[27] = WIDEST;
+        }
         v[25] = if lighting.ground { 1.0 } else { 0.0 };
     }
     v

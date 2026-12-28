@@ -1478,6 +1478,8 @@ impl SolveApp {
                 p.msaa = prefs::Prefs::default().msaa;
             }
             self.ui.layout = p.layout;
+            // Read when the viewport's pipelines are made, which follows.
+            solidcraft_viewport_gpu::set_floor_light(p.studio_floor_light);
             self.preferences = p;
         }
         // Preserve an explicit choice from document-browser builds predating the preference.

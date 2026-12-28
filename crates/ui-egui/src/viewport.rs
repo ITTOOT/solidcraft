@@ -545,13 +545,18 @@ pub(crate) fn scene_bounds(app: &SolveApp) -> solidcraft_engine::geom::Aabb3 {
     b
 }
 
+/// The widest ambient occlusion reaches, as a share of half the height the view shows: a radius
+/// that suits a whole hall is metres wide, a haze with no contact shadow under a pipe or a foot
+/// once the view goes down to them.
+const AO_VIEW_REACH: f64 = 0.12;
+
 /// The ambient occlusion radius (0: off): 4% of what the frame draws (Preferences › Graphics'
-/// reach), the box the depth range uses, so a preview in an empty design has its own. Nothing to
-/// draw has no occlusion (#9327).
+/// reach), the box the depth range uses, so a preview in an empty design has its own, and no more
+/// than [`AO_VIEW_REACH`] of what the view shows. Nothing to draw has no occlusion (#9327).
 pub(crate) fn ao_radius(app: &SolveApp) -> f32 {
     let size = scene_bounds(app).diagonal();
     let reach = f64::from(crate::prefs::ambient_occlusion_reach(&app.preferences));
-    if crate::safe_graphics::ambient_occlusion(app) && app.ui.visual_style != 2 && size > 0.0 { (size * reach).clamp(1e-4, 1e6) as f32 } else { 0.0 }
+    if crate::safe_graphics::ambient_occlusion(app) && app.ui.visual_style != 2 && size > 0.0 { (size * reach).min(app.cam.half_height() * AO_VIEW_REACH).clamp(1e-4, 1e6) as f32 } else { 0.0 }
 }
 
 /// The key light the view is lit by (Preferences › Graphics › Shadows): the preferences' light,

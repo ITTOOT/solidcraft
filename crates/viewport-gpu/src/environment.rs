@@ -4,7 +4,9 @@
 //! lighting (split-sum): a specular map whose mip `k` is the room seen through a GGX lobe of
 //! perceptual roughness `k / (SPECULAR_LEVELS - 1)`, and a small diffuse irradiance map
 //! (cosine-weighted), plus the GGX environment-BRDF table (`dfg`) the shader weights them with.
-//! The room is used as is (no scale, no turn); the shader applies model-viewer's exposure for it.
+//! The room is used as is (no scale, no turn), except that its floor and walls glow softly
+//! ([`FLOOR_LIGHT`], [`WALL_LIGHT`]): in the bare room bare metal, which shows only what it
+//! reflects, was near black wherever it faced down or sideways. [`set_floor_light`] off: as before.
 //!
 //! Both maps are equirectangular in the shader's frame, the view's (x right, y up, z toward the
 //! eye): a direction `(x, y, z)` sits at `u = 0.5 + atan2(x, -z) / 2π`, `v = acos(y) / π`. The
@@ -232,6 +234,35 @@ const ROOM_PANELS: [(f32, [f32; 3], [f32; 3]); 7] = [
     (1.0, [0.0, 20.0, 0.0], [0.1, 0.1, 0.1]),
 ];
 
+/// The radiance the room's floor and its walls have at least: a pale workshop floor and walls.
+const FLOOR_LIGHT: f32 = 0.42;
+const WALL_LIGHT: f32 = 0.12;
+/// Where the walls' light turns into the floor's: from this height (the direction's `y`) down
+/// over `FLOOR_BLEND`.
+const FLOOR_EDGE: f32 = 0.08;
+const FLOOR_BLEND: f32 = 0.3;
+
+static FLOOR_LIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the renderers made from now on light their studio from below too, keep some of its
+/// light under the key light's shadows and soften their edges (the default), or draw it as before.
+pub fn set_floor_light(on: bool) {
+    FLOOR_LIT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn floor_light() -> bool {
+    FLOOR_LIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The least radiance the lit room has along `d`.
+fn least_light(d: [f32; 3]) -> f32 {
+    let t = ((FLOOR_EDGE - d[1]) / FLOOR_BLEND).clamp(0.0, 1.0);
+    let below = t * t * (3.0 - 2.0 * t);
+    // A floor is brightest a little below the horizon and a third less straight down.
+    let floor = FLOOR_LIGHT * (1.0 + 0.35 * (1.0 + d[1].min(0.0)));
+    WALL_LIGHT * (1.0 - below) + floor * below
+}
+
 fn dropped(p: [f32; 3]) -> [f32; 3] {
     [p[0], p[1] + ROOM_DROP, p[2]]
 }
@@ -299,8 +330,9 @@ fn room_radiance(blocks: &[Block], d: [f32; 3]) -> f32 {
     ROOM_LIGHT.1 * attenuation(distance) * cos / PI
 }
 
-/// model-viewer's neutral room as an equirectangular map in the view's frame (see the module).
-fn room() -> Equirect {
+/// model-viewer's neutral room as an equirectangular map in the view's frame (see the module),
+/// `lit` from its floor and walls too, or bare.
+fn room(lit: bool) -> Equirect {
     let mut blocks = vec![Block { centre: dropped(ROOM.0), size: ROOM.1, turn: 0.0, glow: None }];
     blocks.extend(ROOM_BOXES.iter().map(|&(p, turn, size)| Block { centre: dropped(p), size, turn, glow: None }));
     blocks.extend(ROOM_PANELS.iter().map(|&(glow, p, size)| Block { centre: dropped(p), size, turn: 0.0, glow: Some(glow) }));
@@ -310,7 +342,7 @@ fn room() -> Equirect {
         for x in 0..ROOM_WIDTH {
             let l = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(i, j)| room_radiance(&blocks, direction(2 * x + i, 2 * y + j, fine))).sum::<f32>()
                 / 4.0;
-            rgb.push([l; 3]);
+            rgb.push([if lit { l.max(least_light(direction(x, y, ROOM_WIDTH))) } else { l }; 3]);
         }
     }
     Equirect { width: ROOM_WIDTH, rgb }
@@ -410,7 +442,7 @@ pub(crate) struct Tables {
 /// Draw and prefilter the room and build the environment-BRDF table: about 0.23 s of CPU (M-series,
 /// release), so the renderer builds them beside its pipelines ([`Environment::set`]).
 pub(crate) fn tables() -> Tables {
-    let (levels, diffuse) = prefilter(room());
+    let (levels, diffuse) = prefilter(room(floor_light()));
     Tables { levels, diffuse, dfg: dfg() }
 }
 
@@ -609,7 +641,7 @@ mod tests {
     fn the_rooms_light_reaches_what_an_upright_mirror_face_sees() {
         // In the iso view an upright mirror face reflects about 35° below the horizon; the
         // product-photo studio gave it 0.026 of a white face's light there, black on screen.
-        let (levels, diffuse) = prefilter(room());
+        let (levels, diffuse) = prefilter(room(false));
         let up = diffuse.sample([0.0, 1.0, 0.0])[0];
         let e = (-35f32).to_radians();
         let seen: f32 =
@@ -617,6 +649,19 @@ mod tests {
         let side = diffuse.sample([0.0, 0.0, 1.0])[0];
         eprintln!("irradiance/π up {up}, toward the eye {side}; mirror at -35° {seen}");
         assert!(seen > 0.1 * up, "{seen} vs {up}");
+    }
+
+    /// Bare metal shows only what it reflects: with the floor lit, no direction of the studio is
+    /// near black, its lights are as bright as before, and the bare room is unchanged.
+    #[test]
+    fn the_lit_floor_leaves_no_dark_direction_and_keeps_the_lights() {
+        let (lit, bare) = (room(true), room(false));
+        let least = |e: &Equirect| e.rgb.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        assert!(least(&bare) < 0.05 && least(&lit) >= WALL_LIGHT - 1e-6, "{} {}", least(&bare), least(&lit));
+        assert!(lit.sample([0.0, -1.0, 0.0])[0] >= FLOOR_LIGHT - 1e-3);
+        for (a, b) in lit.rgb.iter().zip(&bare.rgb) {
+            assert!(a[0] >= b[0] && (b[0] < 1.0 || (a[0] - b[0]).abs() < 1e-6), "{a:?} {b:?}");
+        }
     }
 
     #[test]
@@ -680,7 +725,7 @@ mod tests {
 
     #[test]
     fn the_studio_prefilters_to_finite_levels() {
-        let (levels, diffuse) = prefilter(room());
+        let (levels, diffuse) = prefilter(room(true));
         assert_eq!(levels.first().map(|l| l.width), Some(SPECULAR_WIDTH));
         assert!(levels.iter().chain([&diffuse]).all(|l| l.rgb.iter().flatten().all(|c| c.is_finite() && *c >= 0.0)));
         // The satin levels (roughness 0.2 to 0.6) keep 128 texels or more round the studio: at 64
