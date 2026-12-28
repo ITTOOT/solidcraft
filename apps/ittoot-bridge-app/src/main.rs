@@ -6,6 +6,7 @@
 mod condpage;
 mod designpage;
 mod engpage;
+mod fieldio;
 mod fieldsite;
 mod hmipage;
 mod physpage;
@@ -825,6 +826,10 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    // the twin as the plant of a PLC through its physical I/O only (rule IO-01, v2.0 projects); `--site` keeps the plant-block route
+    if args.iter().any(|a| a == "--twin-io") {
+        std::process::exit(fieldio::cli(&args));
+    }
     if let Some(f) = arg(&args, "--io-export") {
         iowork::cli_export(&f, &arg(&args, "--out").unwrap_or_else(|| "io_out".into()));
         return Ok(());

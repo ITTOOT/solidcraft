@@ -23,6 +23,7 @@ pub mod scl;
 pub mod settings;
 pub mod table;
 pub mod target;
+pub mod twinio;
 pub mod twinlib;
 
 // the physics moved to its own crate so Solidcraft's engine can run it too; these keep the old paths
