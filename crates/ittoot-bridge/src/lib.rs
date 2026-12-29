@@ -25,6 +25,7 @@ pub mod table;
 pub mod target;
 pub mod twinio;
 pub mod twinlib;
+pub mod twinmodel;
 
 // the physics moved to its own crate so Solidcraft's engine can run it too; these keep the old paths
 pub use ittoot_physics::{fluid, loads, physics, physio, plant, runner, site};

@@ -48,6 +48,133 @@ pub struct PlcIo {
     /// What the field rows do not model yet (said once at the start).
     #[serde(deserialize_with = "nullable")]
     pub not_covered: Vec<String>,
+    /// The axis drives, modelled at their telegram (DriveModel): commands from outputs, status and actual position to inputs.
+    #[serde(deserialize_with = "nullable")]
+    pub drives: Vec<Drive>,
+    /// The transporter hooks (StationModel): which drives carry them, their load cell.
+    #[serde(deserialize_with = "nullable")]
+    pub hooks: Vec<Hook>,
+    /// The stations (StationModel): place on the rail, the at-station and jig-seated sensors, the operator at load / unload.
+    #[serde(deserialize_with = "nullable")]
+    pub stations: Vec<Station>,
+}
+
+/// One positioning drive at its telegram: settings and the address of every signal (`None`: not wired).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Drive {
+    #[serde(deserialize_with = "nullable")]
+    pub row: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub name: String,
+    /// `X` (travel) or `Z` (hoist: counts down into the tank).
+    #[serde(deserialize_with = "nullable")]
+    pub axis: String,
+    /// mm/s when the PLC sends no velocity.
+    #[serde(deserialize_with = "nullable")]
+    pub speed: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub limit_min: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub limit_max: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub start_pos: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub tolerance: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub max_step_ms: f64,
+    pub q_enable: Option<String>,
+    pub q_start: Option<String>,
+    pub q_stop: Option<String>,
+    pub q_quick_stop: Option<String>,
+    pub q_jog_pos: Option<String>,
+    pub q_jog_neg: Option<String>,
+    pub q_home: Option<String>,
+    pub q_reset: Option<String>,
+    pub q_target_pos: Option<String>,
+    pub q_velocity: Option<String>,
+    pub i_ready: Option<String>,
+    pub i_enabled: Option<String>,
+    pub i_moving: Option<String>,
+    pub i_at_target: Option<String>,
+    pub i_homed: Option<String>,
+    pub i_fault: Option<String>,
+    pub i_actual_pos: Option<String>,
+    pub i_actual_vel: Option<String>,
+}
+
+/// One transporter hook: its X and hoist drives (by drive row) and its load cell (raw counts).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Hook {
+    #[serde(deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(deserialize_with = "nullable")]
+    pub rail: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub x_drive: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub z_drive: i64,
+    pub load: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub empty_raw: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub loaded_raw: f64,
+}
+
+/// One station: where it is, how deep its bottom is, its sensors, its role (0 tank, 1 load, 2 unload).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Station {
+    #[serde(deserialize_with = "nullable")]
+    pub row: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(deserialize_with = "nullable")]
+    pub rail: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub x: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub tolerance: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub z_bottom: f64,
+    pub at: Option<String>,
+    pub jig: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub role: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub feed_ms: f64,
+}
+
+/// The station roles (the same numbers as `blocks/StationModel.scl`).
+pub mod role {
+    pub const LOAD: i64 = 1;
+    pub const UNLOAD: i64 = 2;
+}
+
+/// A drive as the twin has it now: position (mm), velocity (mm/s), its move.
+#[derive(Clone, Debug, Default)]
+pub struct DriveState {
+    pub pos: f64,
+    pub vel: f64,
+    pub target: f64,
+    pub moving: bool,
+    pub homing: bool,
+    last_start: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct HookState {
+    carrying: bool,
+    at_bottom: bool,
+    arrived_carrying: bool,
+    station: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct StationState {
+    seated: bool,
+    acc_ms: f64,
 }
 
 /// One physical point: `DI`/`DO` bits, `AI`/`AO` scaled words, `WI`/`WO` raw words, `RI`/`RO` reals (S7 byte order: big-endian).
@@ -204,6 +331,12 @@ pub struct IoField {
     extra: BTreeMap<String, (f64, Option<f64>)>,
     /// The output image of the last step (to report outputs that changed).
     last_out: Vec<u8>,
+    /// The drives, hooks and stations now (same index as `io.drives`, `io.hooks`, `io.stations`).
+    pub drives: Vec<DriveState>,
+    hooks: Vec<HookState>,
+    stations: Vec<StationState>,
+    /// What the drive / station models last put on each of their inputs.
+    model_written: BTreeMap<String, f64>,
 }
 
 impl IoField {
@@ -215,7 +348,203 @@ impl IoField {
             .ok_or_else(|| format!("no PLC {plc} in twin_io.json (it has: {})", contract.plcs.keys().cloned().collect::<Vec<_>>().join(", ")))?;
         let by_address = io.points.iter().enumerate().map(|(i, p)| (p.address.clone(), i)).collect();
         let rows = io.field.iter().map(|f| RowState { state: f.value, ..RowState::default() }).collect();
-        Ok(IoField { plc: plc.to_string(), io, by_address, rows, extra: BTreeMap::new(), last_out: Vec::new() })
+        let drives = io
+            .drives
+            .iter()
+            .map(|d| {
+                let home = clamp_travel(d, d.start_pos);
+                DriveState { pos: home, target: home, ..DriveState::default() }
+            })
+            .collect();
+        let hooks = vec![HookState::default(); io.hooks.len()];
+        let stations = vec![StationState::default(); io.stations.len()];
+        Ok(IoField {
+            plc: plc.to_string(),
+            io,
+            by_address,
+            rows,
+            extra: BTreeMap::new(),
+            last_out: Vec::new(),
+            drives,
+            hooks,
+            stations,
+            model_written: BTreeMap::new(),
+        })
+    }
+
+    /// A drive's position now (mm) by its row (the hooks name their drives by row).
+    pub fn drive_pos(&self, row: i64) -> Option<f64> {
+        self.io.drives.iter().position(|d| d.row == row).and_then(|i| self.drives.get(i)).map(|d| d.pos)
+    }
+
+    /// Every drive now: (contract drive, its state).
+    pub fn drives_now(&self) -> impl Iterator<Item = (&Drive, &DriveState)> {
+        self.io.drives.iter().zip(self.drives.iter())
+    }
+
+    /// Whether each hook carries a jig now (same index as `io.hooks`).
+    pub fn hooks_carrying(&self) -> Vec<bool> {
+        self.hooks.iter().map(|h| h.carrying).collect()
+    }
+
+    /// Whether a jig sits in each station now (same index as `io.stations`).
+    pub fn stations_seated(&self) -> Vec<bool> {
+        self.stations.iter().map(|s| s.seated).collect()
+    }
+
+    fn bit_out(&self, a: Option<&String>, img: &[u8]) -> bool {
+        self.out_of(a, img).is_some_and(|o| o.bit)
+    }
+
+    fn real_out(&self, a: Option<&String>, img: &[u8]) -> f64 {
+        self.out_of(a, img).map(|o| o.val).filter(|v| v.is_finite()).unwrap_or(0.0)
+    }
+
+    /// One drive after `ms` of real time (the rules of `blocks/DriveModel.scl`): the values of its status inputs.
+    fn step_drive(&mut self, i: usize, img: &[u8], ms: f64) -> Vec<(Option<String>, f64)> {
+        let Some(d) = self.io.drives.get(i).cloned() else { return Vec::new() };
+        let enabled = self.bit_out(d.q_enable.as_ref(), img);
+        let start = self.bit_out(d.q_start.as_ref(), img);
+        let stop = self.bit_out(d.q_stop.as_ref(), img) || self.bit_out(d.q_quick_stop.as_ref(), img);
+        let (jp, jn, home_cmd) =
+            (self.bit_out(d.q_jog_pos.as_ref(), img), self.bit_out(d.q_jog_neg.as_ref(), img), self.bit_out(d.q_home.as_ref(), img));
+        let target_cmd = self.real_out(d.q_target_pos.as_ref(), img);
+        let mut speed = self.real_out(d.q_velocity.as_ref(), img).abs();
+        if speed <= 0.0 {
+            speed = d.speed.abs();
+        }
+        let Some(st) = self.drives.get_mut(i) else { return Vec::new() };
+        let ms = if d.max_step_ms > 0.0 { ms.min(d.max_step_ms) } else { ms }.max(0.0);
+        let sec = ms / 1000.0;
+        let step_max = speed * sec;
+        let home = clamp_travel(&d, d.start_pos);
+        // a start bit already on when the twin starts is no edge (a real drive needs the edge)
+        let edge = start && !st.last_start.unwrap_or(start);
+        st.last_start = Some(start);
+        let mut moved = 0.0;
+        let mut jog = false;
+        let toward = |pos: f64, goal: f64| -> (f64, bool) {
+            let diff = goal - pos;
+            if diff.abs() <= step_max { (diff, true) } else { (step_max.copysign(diff), false) }
+        };
+        if !enabled || stop {
+            st.moving = false;
+            st.homing = false;
+        } else {
+            if edge {
+                st.target = clamp_travel(&d, target_cmd);
+                st.moving = true;
+                st.homing = false;
+            }
+            if home_cmd {
+                st.homing = true;
+                st.moving = false;
+            }
+            if jp || jn {
+                jog = true;
+                st.moving = false;
+                st.homing = false;
+                moved = if jp && !jn {
+                    step_max
+                } else if jn && !jp {
+                    -step_max
+                } else {
+                    0.0
+                };
+            } else if st.homing {
+                let (m, done) = toward(st.pos, home);
+                moved = m;
+                if done {
+                    st.homing = false;
+                    st.target = home;
+                }
+            } else if st.moving {
+                let (m, done) = toward(st.pos, st.target);
+                moved = m;
+                if done {
+                    st.moving = false;
+                }
+            }
+        }
+        let np = clamp_travel(&d, st.pos + moved);
+        moved = np - st.pos;
+        st.pos = np;
+        st.vel = if sec > 0.0 { moved / sec } else { 0.0 };
+        if jog {
+            st.target = st.pos;
+        }
+        let moving_now = moved.abs() > 0.0 || st.moving || st.homing;
+        let at_target = (st.pos - st.target).abs() <= d.tolerance && !moving_now;
+        let b = |x: bool| if x { 1.0 } else { 0.0 };
+        vec![
+            (d.i_ready, b(enabled)),
+            (d.i_enabled, b(enabled)),
+            (d.i_moving, b(moving_now)),
+            (d.i_at_target, b(at_target)),
+            (d.i_homed, 1.0),
+            (d.i_fault, 0.0),
+            (d.i_actual_pos, st.pos),
+            (d.i_actual_vel, st.vel),
+        ]
+    }
+
+    /// The hooks and stations after `ms` (the rules of `blocks/StationModel.scl`): load cells, jig-seated and at-station sensors.
+    fn step_stations(&mut self, ms: f64) -> Vec<(Option<String>, f64)> {
+        let mut out = Vec::new();
+        let xs: Vec<Option<(f64, f64)>> = self.io.hooks.iter().map(|h| Some((self.drive_pos(h.x_drive)?, self.drive_pos(h.z_drive)?))).collect();
+        for (k, h) in self.io.hooks.iter().enumerate() {
+            let (Some(Some((x, z))), Some(hs)) = (xs.get(k), self.hooks.get_mut(k)) else { continue };
+            let found = self.io.stations.iter().position(|s| s.rail == h.rail && (x - s.x).abs() <= s.tolerance);
+            let bottom = found.and_then(|s| self.io.stations.get(s)).is_some_and(|s| *z >= s.z_bottom);
+            if bottom && !hs.at_bottom {
+                hs.station = found;
+                hs.arrived_carrying = hs.carrying;
+            }
+            if !bottom && hs.at_bottom {
+                if let Some(ss) = hs.station.and_then(|s| self.stations.get_mut(s)) {
+                    if hs.arrived_carrying {
+                        ss.seated = true;
+                        hs.carrying = false;
+                    } else if ss.seated {
+                        ss.seated = false;
+                        hs.carrying = true;
+                    }
+                    ss.acc_ms = 0.0;
+                }
+                hs.station = None;
+            }
+            hs.at_bottom = bottom;
+            out.push((h.load.clone(), if hs.carrying && !bottom { h.loaded_raw } else { h.empty_raw }));
+        }
+        for (s, st) in self.io.stations.iter().enumerate() {
+            let mut busy = false;
+            let mut at = false;
+            let mut shown = self.stations.get(s).is_some_and(|x| x.seated);
+            for (k, h) in self.io.hooks.iter().enumerate() {
+                let (Some(Some((x, _))), Some(hs)) = (xs.get(k), self.hooks.get(k)) else { continue };
+                if h.rail != st.rail {
+                    continue;
+                }
+                if (x - st.x).abs() <= st.tolerance {
+                    at = true;
+                }
+                if hs.at_bottom && hs.station == Some(s) {
+                    busy = true;
+                    shown |= hs.carrying;
+                }
+            }
+            let Some(ss) = self.stations.get_mut(s) else { continue };
+            if !busy && ((st.role == role::LOAD && !ss.seated) || (st.role == role::UNLOAD && ss.seated)) {
+                ss.acc_ms += ms.max(0.0);
+                if ss.acc_ms >= st.feed_ms {
+                    ss.seated = st.role == role::LOAD;
+                    ss.acc_ms = 0.0;
+                }
+            }
+            out.push((st.jig.clone(), if shown { 1.0 } else { 0.0 }));
+            out.push((st.at.clone(), if at { 1.0 } else { 0.0 }));
+        }
+        out
     }
 
     pub fn point(&self, address: &str) -> Option<&Point> {
@@ -378,7 +707,27 @@ impl IoField {
             }
             out.push(InputWrite { address: row.input.clone(), name: row.name.clone(), command, wire });
         }
+        // the drives (real time), then the hooks and stations that read their positions
+        let mut model = Vec::new();
+        for i in 0..self.io.drives.len() {
+            model.extend(self.step_drive(i, img, ms));
+        }
+        model.extend(self.step_stations(ms));
+        for (address, v) in model {
+            let Some(address) = address else { continue };
+            let Some(p) = self.point(&address) else { continue };
+            let v = self.extra.get(&address).map_or(v, |e| e.0); // a hand setting wins
+            let Some((command, wire)) = Self::input_command(p, None, v) else { continue };
+            let tol = if p.kind == "RI" { 0.05 } else { 0.5 };
+            if self.model_written.get(&address).is_some_and(|w| (w - wire).abs() < tol) {
+                continue;
+            }
+            out.push(InputWrite { address: address.clone(), name: p.name.clone(), command, wire });
+        }
         for (address, (v, written)) in &self.extra {
+            if self.model_owns(address) {
+                continue;
+            }
             let Some(p) = self.point(address) else { continue };
             let Some((command, wire)) = Self::input_command(p, None, *v) else { continue };
             if written.is_some_and(|w| (w - wire).abs() < 1e-6) {
@@ -390,9 +739,20 @@ impl IoField {
         out
     }
 
+    /// Whether a drive, hook or station writes this input.
+    fn model_owns(&self, address: &str) -> bool {
+        let a = Some(address.to_string());
+        self.io.drives.iter().any(|d| {
+            [&d.i_ready, &d.i_enabled, &d.i_moving, &d.i_at_target, &d.i_homed, &d.i_fault, &d.i_actual_pos, &d.i_actual_vel].iter().any(|x| **x == a)
+        }) || self.io.hooks.iter().any(|h| h.load == a)
+            || self.io.stations.iter().any(|s| s.at == a || s.jig == a)
+    }
+
     /// The port took this write: the input is now `wire` on the wire.
     pub fn written(&mut self, w: &InputWrite) {
-        if let Some(i) = self.io.field.iter().position(|f| f.input == w.address) {
+        if self.model_owns(&w.address) {
+            self.model_written.insert(w.address.clone(), w.wire);
+        } else if let Some(i) = self.io.field.iter().position(|f| f.input == w.address) {
             if let Some(r) = self.rows.get_mut(i) {
                 r.written = Some(w.wire);
             }
@@ -424,6 +784,11 @@ impl IoField {
             .filter_map(|p| out_value(p, img).filter(|o| o.val != 0.0).map(|o| (p.address.clone(), p.name.clone(), o.val)))
             .collect()
     }
+}
+
+/// A position inside a drive's travel limits (none when limitMax <= limitMin).
+fn clamp_travel(d: &Drive, v: f64) -> f64 {
+    if d.limit_max > d.limit_min { v.clamp(d.limit_min, d.limit_max) } else { v }
 }
 
 /// The PLC's physical I/O, one command a line (the `SimIo.exe serve` protocol).
@@ -561,13 +926,29 @@ pub struct RunReport {
 /// Run the field against a port, one cycle after the other: read the outputs, step the rows, write the inputs that changed. Every line
 /// goes to `say`; `stop` ends it early.
 pub fn run(port: &mut dyn IoPort, field: &mut IoField, opts: &RunOptions, say: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> RunReport {
+    run_with(port, field, opts, say, stop, &mut |_, _| {})
+}
+
+/// [`run`], and after every cycle `on_cycle` sees the field as it is now (the twin's drives, hooks and stations, the last output image):
+/// a 3D model follows the PLC's real I/O from here. Lines it gives to its `say` go to the run's log.
+pub fn run_with(
+    port: &mut dyn IoPort,
+    field: &mut IoField,
+    opts: &RunOptions,
+    say: &mut dyn FnMut(String),
+    stop: &dyn Fn() -> bool,
+    on_cycle: &mut dyn FnMut(&IoField, &mut dyn FnMut(String)),
+) -> RunReport {
     let io = &field.io;
     say(format!(
-        "IO-01 field {} ({}) : {} I/O points, {} field rows, outputs 0..{}, every {} ms; the PLC must be in PRODUCTION",
+        "IO-01 field {} ({}) : {} I/O points, {} field rows, {} drives, {} hooks, {} stations, outputs 0..{}, every {} ms; the PLC must be in PRODUCTION",
         field.plc,
         io.title,
         io.points.len(),
         io.field.len(),
+        io.drives.len(),
+        io.hooks.len(),
+        io.stations.len(),
         io.out_bytes,
         opts.cycle_ms
     ));
@@ -643,6 +1024,7 @@ pub fn run(port: &mut dyn IoPort, field: &mut IoField, opts: &RunOptions, say: &
             }
         }
         prev = Some(img);
+        on_cycle(field, say);
         let spent = start.elapsed();
         if let Some(rest) = Duration::from_millis(opts.cycle_ms).checked_sub(spent) {
             std::thread::sleep(rest);
@@ -659,6 +1041,10 @@ pub fn run(port: &mut dyn IoPort, field: &mut IoField, opts: &RunOptions, say: &
 impl IoField {
     /// Whether this input was written before (its later writes are changes worth reporting).
     fn rows_written_before(&self, address: &str) -> bool {
+        if self.model_owns(address) {
+            // a drive's position and velocity change all the time: only the sensors' changes are worth a line
+            return self.model_written.contains_key(address) && self.point(address).is_some_and(|p| p.kind == "DI");
+        }
         match self.io.field.iter().position(|f| f.input == address) {
             Some(i) => self.rows.get(i).is_some_and(|r| r.written.is_some()),
             None => self.extra.get(address).is_some_and(|e| e.1.is_some()),
@@ -770,6 +1156,105 @@ mod tests {
         w.iter().for_each(|x| f.written(x));
         assert!(f.hold("%I0.2", None).is_ok());
         assert_eq!(cmds(&f.step(&img, 100.0)), vec!["ib 0 2 1"]);
+    }
+
+    const LINE: &str = r#"{"plcs":{"PL":{"inBytes":20,"outBytes":20,
+      "points":[
+        {"name":"AX_qEnable","type":"DO","dir":"out","address":"%Q0.0","byte":0,"bit":0},
+        {"name":"AX_qStart","type":"DO","dir":"out","address":"%Q0.1","byte":0,"bit":1},
+        {"name":"AZ_qEnable","type":"DO","dir":"out","address":"%Q0.2","byte":0,"bit":2},
+        {"name":"AZ_qStart","type":"DO","dir":"out","address":"%Q0.3","byte":0,"bit":3},
+        {"name":"AX_qTargetPos","type":"RO","dir":"out","address":"%QD2","byte":2},
+        {"name":"AZ_qTargetPos","type":"RO","dir":"out","address":"%QD6","byte":6},
+        {"name":"AX_iReady","type":"DI","dir":"in","address":"%I0.0","byte":0,"bit":0},
+        {"name":"AX_iAtTarget","type":"DI","dir":"in","address":"%I0.1","byte":0,"bit":1},
+        {"name":"AX_iActualPos","type":"RI","dir":"in","address":"%ID2","byte":2},
+        {"name":"AZ_iActualPos","type":"RI","dir":"in","address":"%ID6","byte":6},
+        {"name":"PX-T1-AT","type":"DI","dir":"in","address":"%I0.2","byte":0,"bit":2},
+        {"name":"PX-T2-AT","type":"DI","dir":"in","address":"%I0.3","byte":0,"bit":3},
+        {"name":"PX-T2-JIG","type":"DI","dir":"in","address":"%I0.4","byte":0,"bit":4},
+        {"name":"WT-A_raw","type":"WI","dir":"in","address":"%IW10","byte":10}
+      ],"field":[],
+      "drives":[
+        {"row":0,"name":"AX","axis":"X","speed":1000,"limitMin":-400,"limitMax":3000,"startPos":1500,"tolerance":2,"maxStepMs":200,
+         "qEnable":"%Q0.0","qStart":"%Q0.1","qTargetPos":"%QD2","iReady":"%I0.0","iAtTarget":"%I0.1","iActualPos":"%ID2","qStop":null},
+        {"row":1,"name":"AZ","axis":"Z","speed":300,"limitMin":0,"limitMax":1400,"startPos":0,"tolerance":2,"maxStepMs":200,
+         "qEnable":"%Q0.2","qStart":"%Q0.3","qTargetPos":"%QD6","iActualPos":"%ID6"}],
+      "hooks":[{"name":"Transporter A","rail":0,"xDrive":0,"zDrive":1,"load":"%IW10","emptyRaw":0,"loadedRaw":6635}],
+      "stations":[
+        {"row":0,"name":"T1","rail":0,"x":0,"tolerance":50,"zBottom":480,"at":"%I0.2","jig":null,"role":1,"feedMs":1000},
+        {"row":1,"name":"T2","rail":0,"x":1500,"tolerance":50,"zBottom":1350,"at":"%I0.3","jig":"%I0.4","role":0,"feedMs":1000}]}}}"#;
+
+    fn line() -> IoField {
+        IoField::new(&Contract::from_json(LINE).unwrap(), "PL").unwrap()
+    }
+
+    fn set_real(img: &mut [u8], at: usize, v: f32) {
+        img[at..at + 4].copy_from_slice(&v.to_be_bytes());
+    }
+
+    /// `steps` steps of `ms`: the last value written to each input (by name).
+    fn run_for(f: &mut IoField, img: &[u8], ms: f64, steps: usize) -> BTreeMap<String, f64> {
+        let mut seen = BTreeMap::new();
+        for _ in 0..steps {
+            for w in f.step(img, ms) {
+                f.written(&w);
+                seen.insert(w.name.clone(), w.wire);
+            }
+        }
+        seen
+    }
+
+    /// A move of one drive the way the axis program makes it: target, then a start edge, then time.
+    fn moved(f: &mut IoField, img: &mut [u8], start_bit: u8, target_at: usize, target: f32, ms: f64, steps: usize) -> BTreeMap<String, f64> {
+        img[0] &= !start_bit;
+        set_real(img, target_at, target);
+        run_for(f, img, 100.0, 1);
+        img[0] |= start_bit;
+        run_for(f, img, ms, steps)
+    }
+
+    #[test]
+    fn a_drive_answers_its_telegram_and_moves_to_the_target() {
+        let mut f = line();
+        let mut img = vec![0u8; 20];
+        let first = run_for(&mut f, &img, 100.0, 1);
+        assert_eq!(first.get("AX_iActualPos"), Some(&1500.0));
+        assert_eq!(first.get("AX_iReady"), Some(&0.0));
+        assert_eq!(first.get("PX-T2-AT"), Some(&1.0));
+        img[0] = 0b0101; // both drives enabled
+        let seen = moved(&mut f, &mut img, 0b10, 2, 0.0, 100.0, 1);
+        assert_eq!(seen.get("AX_iActualPos"), Some(&1400.0)); // 1000 mm/s for 0.1 s
+        assert_eq!(seen.get("PX-T2-AT"), Some(&0.0)); // left T2
+        let seen = run_for(&mut f, &img, 200.0, 10);
+        assert_eq!(seen.get("AX_iActualPos"), Some(&0.0));
+        assert_eq!(seen.get("PX-T1-AT"), Some(&1.0));
+        assert_eq!(seen.get("AX_iAtTarget"), Some(&1.0));
+        assert_eq!(f.drive_pos(0), Some(0.0));
+        assert_eq!(f.drives_now().count(), 2);
+    }
+
+    #[test]
+    fn a_hook_picks_the_loaded_jig_and_places_it() {
+        let mut f = line();
+        let mut img = vec![0u8; 20];
+        img[0] = 0b0101;
+        run_for(&mut f, &img, 100.0, 1);
+        moved(&mut f, &mut img, 0b10, 2, 0.0, 200.0, 12); // X to T1; the operator loads a jig there after feedMs
+        assert_eq!(f.stations_seated(), vec![true, false]);
+        moved(&mut f, &mut img, 0b1000, 6, 500.0, 200.0, 12); // hoist down (T1 bottom 480)
+        let seen = moved(&mut f, &mut img, 0b1000, 6, 0.0, 200.0, 12); // and up: the jig is on the hook
+        assert_eq!(f.hooks_carrying(), vec![true]);
+        assert_eq!(seen.get("WT-A_raw"), Some(&6635.0));
+        moved(&mut f, &mut img, 0b10, 2, 1500.0, 200.0, 10); // to T2
+        let down = moved(&mut f, &mut img, 0b1000, 6, 1370.0, 200.0, 25); // down into T2: the jig rests on the saddles
+        assert_eq!(down.get("PX-T2-JIG"), Some(&1.0));
+        assert_eq!(down.get("WT-A_raw"), Some(&0.0)); // resting on the saddles: the hook carries nothing
+        let seen = moved(&mut f, &mut img, 0b1000, 6, 0.0, 200.0, 25); // up empty: the jig stays (its sensor does not change)
+        assert_eq!(f.hooks_carrying(), vec![false]);
+        assert!(f.stations_seated()[1]);
+        assert_eq!(seen.get("PX-T2-JIG"), None);
+        assert_eq!(seen.get("WT-A_raw"), None);
     }
 
     struct Fake {
