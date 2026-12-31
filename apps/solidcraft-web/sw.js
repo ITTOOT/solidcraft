@@ -97,6 +97,41 @@ function keep(version, files) {
 
 const pageEntry = (id) => url(`~page/${encodeURIComponent(id)}`);
 
+// ITTOOT fork-only change (not upstream): a newer worker waits for the pages being launched.
+// A page answered by the old worker but not yet open (no client yet) when the newer worker takes over
+// is left with no controller, and its first requests go to the network, which serves the newer build
+// (web-offline step 13 on a slow machine). Once open, it is moved to the newer worker with the others.
+/** Launches being answered: page id → when it began. */
+const LAUNCHES = `solidcraft-app-launches ${PATH}`;
+/** Longer than any launch (its build.json wait and its update's), so a page that never opens isn't waited for. */
+const LAUNCH_MAX_MS = NAVIGATE_TIMEOUT_MS + UPDATE_TIMEOUT_MS + 10000;
+const launchEntry = (id) => url(`~launch/${encodeURIComponent(id)}`);
+
+/** Forget launches whose page is open or that are too old to wait for; whether any are left. */
+async function pending() {
+  const launches = await caches.open(LAUNCHES);
+  const open = new Set((await self.clients.matchAll({ includeUncontrolled: true })).map((c) => c.id));
+  let left = false;
+  for (const request of await launches.keys()) {
+    const id = decodeURIComponent(request.url.split("~launch/")[1] ?? "");
+    const at = Number(await launches.match(request).then((r) => r?.text()));
+    if (open.has(id) || !(Date.now() - at < LAUNCH_MAX_MS)) await launches.delete(request);
+    else left = true;
+  }
+  return left;
+}
+
+/** Note that a page is being launched (until it is open); earlier ones that are done are forgotten. */
+async function launching(id) {
+  await pending();
+  if (id) await (await caches.open(LAUNCHES)).put(launchEntry(id), new Response(String(Date.now())));
+}
+
+/** Wait until every page being launched is open, or its launch is too old to wait for. */
+async function launched() {
+  for (const begun = Date.now(); Date.now() - begun < LAUNCH_MAX_MS && (await pending()); ) await new Promise((r) => setTimeout(r, 100));
+}
+
 /** Remember which build a page started. */
 async function started(id, build) {
   if (!id) return;
@@ -138,21 +173,23 @@ async function sweep() {
 self.addEventListener("install", (event) => {
   // Clean up first: a page open for days sees updates (and failed ones) without any launch.
   const install = () => sweep().catch(() => {}).then(() => keep(VERSION, FILES));
-  event.waitUntil(RETIRE ? self.skipWaiting() : install().then(() => self.skipWaiting()));
+  event.waitUntil(RETIRE ? self.skipWaiting() : install().then(() => launched().catch(() => {})).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       if (RETIRE) {
-        for (const name of await caches.keys()) if (name.startsWith(CACHE_PREFIX) || name === PAGES) await caches.delete(name);
+        for (const name of await caches.keys()) if (name.startsWith(CACHE_PREFIX) || name === PAGES || name === LAUNCHES) await caches.delete(name);
         return self.registration.unregister();
       }
-      const older = (await caches.keys()).filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE);
       // Claim first: from the moment this worker is the active one, a page the old worker controlled has
       // no controller until it is claimed, and a request it makes then goes straight to the network, which
       // serves the newest build, not the page's. Nothing slow goes before this.
+      // ITTOOT fork-only change (not upstream): the claim now comes before `caches.keys()` too, which
+      // upstream awaits first; on a slow machine a page's request fell into that gap (web-offline step 13).
       await self.clients.claim();
+      const older = (await caches.keys()).filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE);
       for (const name of older) await (await caches.open(name)).put(url(RETIRED), new Response(""));
       await sweep();
       // With no earlier build kept, the pages open when the first worker takes over came from the
@@ -223,6 +260,7 @@ async function launch(event) {
  * worker only takes over once the launch has ended, by when its page is remembered (in use).
  */
 async function launchOrKept(event) {
+  await launching(event.resultingClientId).catch(() => {});
   let page, build;
   try {
     [page, build] = await launch(event);
