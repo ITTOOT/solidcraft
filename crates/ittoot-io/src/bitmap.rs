@@ -75,7 +75,17 @@ impl Bitmap {
         out.extend_from_slice(&24u16.to_le_bytes());
         out.extend_from_slice(&[0; 24]);
         let ink = |x: i64, y: i64| -> f32 {
-            if x < x0 as i64 || y < y0 as i64 || x >= x1 as i64 || y >= y1 as i64 || (x < (x0 + mask_w) as i64 && y < (y0 + mask_h) as i64) || !self.black(x as usize, y as usize) { 0.0 } else { 1.0 }
+            if x < x0 as i64
+                || y < y0 as i64
+                || x >= x1 as i64
+                || y >= y1 as i64
+                || (x < (x0 + mask_w) as i64 && y < (y0 + mask_h) as i64)
+                || !self.black(x as usize, y as usize)
+            {
+                0.0
+            } else {
+                1.0
+            }
         };
         for oy in (0..h).rev() {
             for ox in 0..w {

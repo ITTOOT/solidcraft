@@ -144,6 +144,13 @@ pub struct Station {
     pub role: i64,
     #[serde(deserialize_with = "nullable")]
     pub feed_ms: f64,
+    /// The operator's pushbutton at this station (LOAD READY / UNLOAD DONE, an input), if it has one.
+    pub button: Option<String>,
+    /// The operator's lamp at this station (a PLC output): the operator acts when it is lit; none = acts at once.
+    pub lamp: Option<String>,
+    /// How long the operator holds the pushbutton (ms); 0 = 1000.
+    #[serde(deserialize_with = "nullable")]
+    pub press_ms: f64,
 }
 
 /// The station roles (the same numbers as `blocks/StationModel.scl`).
@@ -175,6 +182,7 @@ struct HookState {
 struct StationState {
     seated: bool,
     acc_ms: f64,
+    press_left_ms: f64,
 }
 
 /// One physical point: `DI`/`DO` bits, `AI`/`AO` scaled words, `WI`/`WO` raw words, `RI`/`RO` reals (S7 byte order: big-endian).
@@ -489,7 +497,7 @@ impl IoField {
     }
 
     /// The hooks and stations after `ms` (the rules of `blocks/StationModel.scl`): load cells, jig-seated and at-station sensors.
-    fn step_stations(&mut self, ms: f64) -> Vec<(Option<String>, f64)> {
+    fn step_stations(&mut self, img: &[u8], ms: f64) -> Vec<(Option<String>, f64)> {
         let mut out = Vec::new();
         let xs: Vec<Option<(f64, f64)>> = self.io.hooks.iter().map(|h| Some((self.drive_pos(h.x_drive)?, self.drive_pos(h.z_drive)?))).collect();
         for (k, h) in self.io.hooks.iter().enumerate() {
@@ -533,13 +541,27 @@ impl IoField {
                     shown |= hs.carrying;
                 }
             }
+            // the operator's lamp (no lamp: the operator does not wait for one)
+            let lamp_on = st.lamp.as_ref().is_none_or(|a| self.out_of(Some(a), img).is_some_and(|v| v.bit));
+            let press_ms = if st.press_ms > 0.0 { st.press_ms } else { 1000.0 };
             let Some(ss) = self.stations.get_mut(s) else { continue };
-            if !busy && ((st.role == role::LOAD && !ss.seated) || (st.role == role::UNLOAD && ss.seated)) {
+            if !busy && ((st.role == role::LOAD && !ss.seated) || (st.role == role::UNLOAD && ss.seated && lamp_on)) {
                 ss.acc_ms += ms.max(0.0);
                 if ss.acc_ms >= st.feed_ms {
                     ss.seated = st.role == role::LOAD;
                     ss.acc_ms = 0.0;
+                    if st.role == role::UNLOAD {
+                        ss.press_left_ms = press_ms; // the jig is away: UNLOAD DONE
+                    }
                 }
+            }
+            // LOAD READY: a jig is seated at the load station and the lamp asks for it
+            if st.role == role::LOAD && ss.seated && !busy && lamp_on && ss.press_left_ms <= 0.0 {
+                ss.press_left_ms = press_ms;
+            }
+            out.push((st.button.clone(), if ss.press_left_ms > 0.0 { 1.0 } else { 0.0 }));
+            if ss.press_left_ms > 0.0 {
+                ss.press_left_ms -= ms.max(0.0);
             }
             out.push((st.jig.clone(), if shown { 1.0 } else { 0.0 }));
             out.push((st.at.clone(), if at { 1.0 } else { 0.0 }));
@@ -712,7 +734,7 @@ impl IoField {
         for i in 0..self.io.drives.len() {
             model.extend(self.step_drive(i, img, ms));
         }
-        model.extend(self.step_stations(ms));
+        model.extend(self.step_stations(img, ms));
         for (address, v) in model {
             let Some(address) = address else { continue };
             let Some(p) = self.point(&address) else { continue };
@@ -745,7 +767,7 @@ impl IoField {
         self.io.drives.iter().any(|d| {
             [&d.i_ready, &d.i_enabled, &d.i_moving, &d.i_at_target, &d.i_homed, &d.i_fault, &d.i_actual_pos, &d.i_actual_vel].iter().any(|x| **x == a)
         }) || self.io.hooks.iter().any(|h| h.load == a)
-            || self.io.stations.iter().any(|s| s.at == a || s.jig == a)
+            || self.io.stations.iter().any(|s| s.at == a || s.jig == a || s.button == a)
     }
 
     /// The port took this write: the input is now `wire` on the wire.
@@ -1255,6 +1277,42 @@ mod tests {
         assert!(f.stations_seated()[1]);
         assert_eq!(seen.get("PX-T2-JIG"), None);
         assert_eq!(seen.get("WT-A_raw"), None);
+    }
+
+    const OPERATOR: &str = r#"{"version":"2.0","plcs":{"PL":{"plcName":"PLC_1","title":"t","inBytes":4,"outBytes":4,
+      "points":[
+        {"name":"PB-T1-LOAD","type":"DI","dir":"in","address":"%I1.0","byte":1,"bit":0},
+        {"name":"PB-T27-UNLOAD","type":"DI","dir":"in","address":"%I1.1","byte":1,"bit":1},
+        {"name":"LP-T1-LOAD","type":"DO","dir":"out","address":"%Q1.0","byte":1,"bit":0},
+        {"name":"LP-T27-UNLOAD","type":"DO","dir":"out","address":"%Q1.1","byte":1,"bit":1}
+      ],"field":[],"drives":[],"hooks":[],
+      "stations":[
+        {"row":0,"name":"T1","rail":0,"x":0,"tolerance":50,"zBottom":480,"at":null,"jig":null,"role":1,"feedMs":1000,"button":"%I1.0","lamp":"%Q1.0","pressMs":500},
+        {"row":27,"name":"T27","rail":0,"x":9000,"tolerance":50,"zBottom":480,"at":null,"jig":null,"role":2,"feedMs":1000,"button":"%I1.1","lamp":"%Q1.1","pressMs":500}]}}}"#;
+
+    #[test]
+    fn the_operator_presses_load_ready_and_unload_done_when_the_lamp_asks() {
+        let mut f = IoField::new(&Contract::from_json(OPERATOR).unwrap(), "PL").unwrap();
+        let mut img = vec![0u8; 4];
+        let seen = run_for(&mut f, &img, 100.0, 15); // the operator loads a jig after feedMs; no lamp yet: no press
+        assert_eq!(f.stations_seated(), vec![true, false]);
+        assert_eq!(seen.get("PB-T1-LOAD"), Some(&0.0));
+        img[1] = 0b01; // the load lamp: a jig is wanted
+        let seen = run_for(&mut f, &img, 100.0, 1);
+        assert_eq!(seen.get("PB-T1-LOAD"), Some(&1.0));
+        img[1] = 0; // the PLC took it: the lamp goes out
+        let seen = run_for(&mut f, &img, 100.0, 6);
+        assert_eq!(seen.get("PB-T1-LOAD"), Some(&0.0)); // released after pressMs
+        let seen = run_for(&mut f, &img, 100.0, 10);
+        assert_eq!(seen.get("PB-T1-LOAD"), None); // no second press without the lamp
+        // unload: a finished jig there; the operator waits for the lamp, takes it away after feedMs, presses UNLOAD DONE
+        f.stations[1].seated = true;
+        run_for(&mut f, &img, 100.0, 15);
+        assert!(f.stations_seated()[1]); // no lamp: the jig stays
+        img[1] = 0b10;
+        let seen = run_for(&mut f, &img, 100.0, 11);
+        assert!(!f.stations_seated()[1]);
+        assert_eq!(seen.get("PB-T27-UNLOAD"), Some(&1.0));
     }
 
     struct Fake {

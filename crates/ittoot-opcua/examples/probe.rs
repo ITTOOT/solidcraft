@@ -2,7 +2,7 @@
 //! Each ARG is `key` (read and print), `key=value` (write; the PLC's own type is kept), or `wait=SECONDS`.
 //! A test aid: it stands in for HMI buttons when no HMI is running.
 
-use ittoot_bridge::driver::{value_from_literal, PlcDriver};
+use ittoot_bridge::driver::{PlcDriver, value_from_literal};
 use ittoot_opcua::{OpcUaConfig, OpcUaDriver};
 
 fn main() {

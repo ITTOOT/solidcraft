@@ -7,6 +7,8 @@
 //!
 //! The bridge's `PlcDriver` is synchronous, so the link owns a small tokio runtime and blocks on it.
 
+// Native only: on wasm the crate compiles empty (see Cargo.toml).
+#![cfg(not(target_arch = "wasm32"))]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use ittoot_bridge::connection::LinkState;
@@ -174,7 +176,8 @@ impl PlcDriver for OpcUaDriver {
                 handle.abort();
                 return Err(format!("no answer from {} within {:?}", cfg.endpoint_url, cfg.timeout));
             }
-            let namespace = session.get_namespace_index(&cfg.namespace_uri).await.map_err(|e| format!("namespace {} not found: {e}", cfg.namespace_uri))?;
+            let namespace =
+                session.get_namespace_index(&cfg.namespace_uri).await.map_err(|e| format!("namespace {} not found: {e}", cfg.namespace_uri))?;
             Ok::<Link, String>(Link { session, namespace, event_loop: handle })
         });
         match outcome {
@@ -234,13 +237,18 @@ impl PlcDriver for OpcUaDriver {
         let timeout = self.cfg.timeout;
         let outcome = self.rt.block_on(async move {
             let current = session
-                .read(&[ReadValueId { node_id: node.clone(), attribute_id: AttributeId::Value as u32, ..Default::default() }], TimestampsToReturn::Neither, 0.0)
+                .read(
+                    &[ReadValueId { node_id: node.clone(), attribute_id: AttributeId::Value as u32, ..Default::default() }],
+                    TimestampsToReturn::Neither,
+                    0.0,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             let existing = current.first().and_then(|d| d.value.clone()).ok_or_else(|| "the node has no value to match the type of".to_string())?;
             let variant = like(&existing, &value).ok_or_else(|| format!("{value:?} does not fit the type {existing:?} the PLC holds"))?;
             let w = WriteValue { node_id: node, attribute_id: AttributeId::Value as u32, value: variant.into(), ..Default::default() };
-            let codes = tokio::time::timeout(timeout, session.write(&[w])).await.map_err(|_| "write timed out".to_string())?.map_err(|e| e.to_string())?;
+            let codes =
+                tokio::time::timeout(timeout, session.write(&[w])).await.map_err(|_| "write timed out".to_string())?.map_err(|e| e.to_string())?;
             match codes.first() {
                 Some(c) if c.is_good() => Ok(()),
                 Some(c) => Err(format!("the PLC refused the write: {c}")),
@@ -264,7 +272,8 @@ impl OpcUaDriver {
         let timeout = self.cfg.timeout;
         let wanted: Vec<Value> = values.iter().map(|(_, v)| v.clone()).collect();
         let outcome = self.rt.block_on(async move {
-            let ids: Vec<ReadValueId> = nodes.iter().map(|n| ReadValueId { node_id: n.clone(), attribute_id: AttributeId::Value as u32, ..Default::default() }).collect();
+            let ids: Vec<ReadValueId> =
+                nodes.iter().map(|n| ReadValueId { node_id: n.clone(), attribute_id: AttributeId::Value as u32, ..Default::default() }).collect();
             let current = tokio::time::timeout(timeout, session.read(&ids, TimestampsToReturn::Neither, 0.0))
                 .await
                 .map_err(|_| "read timed out".to_string())?
@@ -276,14 +285,22 @@ impl OpcUaDriver {
                 let existing = current.get(i).and_then(|d| d.value.clone());
                 match existing.as_ref().and_then(|e| like(e, value)) {
                     Some(variant) => {
-                        writes.push(WriteValue { node_id: node, attribute_id: AttributeId::Value as u32, value: variant.into(), ..Default::default() });
+                        writes.push(WriteValue {
+                            node_id: node,
+                            attribute_id: AttributeId::Value as u32,
+                            value: variant.into(),
+                            ..Default::default()
+                        });
                         at.push(i);
                     }
                     None => why[i] = Some(format!("{value:?} does not fit the type the PLC holds ({existing:?})")),
                 }
             }
             if !writes.is_empty() {
-                let codes = tokio::time::timeout(timeout, session.write(&writes)).await.map_err(|_| "write timed out".to_string())?.map_err(|e| e.to_string())?;
+                let codes = tokio::time::timeout(timeout, session.write(&writes))
+                    .await
+                    .map_err(|_| "write timed out".to_string())?
+                    .map_err(|e| e.to_string())?;
                 for (k, i) in at.into_iter().enumerate() {
                     match codes.get(k) {
                         Some(c) if c.is_good() => {}

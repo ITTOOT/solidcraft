@@ -2,14 +2,14 @@
 //! jig swings on its rope, cannot pass through the walls, floors, columns and fences of the design, and the page shows what
 //! it is doing and lets every number be changed. The settings are kept with the bridge's settings.
 
+use crate::App;
 use crate::theme::*;
 use crate::widgets::*;
-use crate::App;
-use egui::{RichText, Ui};
-use ittoot_bridge::physics::{Physics, FIELDS, GROUPS, PRESETS};
 use crate::work::PushMsg;
-use ittoot_bridge::runner::{tank_id, Inputs, Runner, WriteVal};
-use serde_json::{json, Value};
+use egui::{RichText, Ui};
+use ittoot_bridge::physics::{FIELDS, GROUPS, PRESETS, Physics};
+use ittoot_bridge::runner::{Inputs, Runner, WriteVal, tank_id};
+use serde_json::{Value, json};
 use std::time::Instant;
 
 /// The physics run (see `ittoot_physics::runner`) and when it last stepped.
@@ -139,7 +139,14 @@ impl App {
 
     /// The physics runs in Solidcraft's engine: load the design there once, keep its settings current, and send one `physics.step` at a time with the PLC's
     /// commanded positions and signals. The engine drives the model's joints itself, the gantry's axes included, so those are taken out of the plain drives.
-    fn engine_step(&mut self, cmds: &mut Vec<Value>, design: &Value, dt: f64, commanded: &std::collections::BTreeMap<String, f64>, axes: Option<[String; 3]>) {
+    fn engine_step(
+        &mut self,
+        cmds: &mut Vec<Value>,
+        design: &Value,
+        dt: f64,
+        commanded: &std::collections::BTreeMap<String, f64>,
+        axes: Option<[String; 3]>,
+    ) {
         let stamp = self.design_stamp;
         // the local runner is only built, to know which PLC signals the physics wants
         if self.phys.eng.prepared != Some(stamp) {
@@ -148,7 +155,8 @@ impl App {
         }
         if let Some(ax) = &axes {
             // the engine drives every transporter's axes itself
-            let all: Vec<String> = ittoot_bridge::physics::hook_axes(design).into_iter().flat_map(|h| [h.x, h.y, h.z]).chain(ax.iter().cloned()).collect();
+            let all: Vec<String> =
+                ittoot_bridge::physics::hook_axes(design).into_iter().flat_map(|h| [h.x, h.y, h.z]).chain(ax.iter().cloned()).collect();
             cmds.retain(|c| !all.iter().any(|a| c["params"]["joint"] == a.as_str()));
         }
         let id = self.settings.models.get(self.active_model_index()).map(|m| m.id.clone()).unwrap_or_default();
@@ -161,7 +169,11 @@ impl App {
             return;
         };
         if self.phys.eng.loaded != Some(stamp) {
-            link.send(PushMsg::Call { tag: "load".into(), command: "physics.load".into(), params: json!({"design": design, "settings": settings_json, "axes": axes}) });
+            link.send(PushMsg::Call {
+                tag: "load".into(),
+                command: "physics.load".into(),
+                params: json!({"design": design, "settings": settings_json, "axes": axes}),
+            });
             self.phys.eng.loaded = Some(stamp);
             self.phys.eng.settings = text;
             self.phys.eng.busy = false;
@@ -203,7 +215,11 @@ impl App {
         }
         for w in v["writes"].as_array().into_iter().flatten() {
             let (Some(key), Some(x)) = (w["key"].as_str(), w["value"].as_f64()) else { continue };
-            let value = if w["bool"].as_bool().unwrap_or(false) { ittoot_bridge::driver::Value::Bool(x >= 0.5) } else { ittoot_bridge::driver::Value::Real(x) };
+            let value = if w["bool"].as_bool().unwrap_or(false) {
+                ittoot_bridge::driver::Value::Bool(x >= 0.5)
+            } else {
+                ittoot_bridge::driver::Value::Real(x)
+            };
             if !self.plc_write(key, value) {
                 self.phys.eng.unsent.push(key.to_string());
             }
@@ -219,7 +235,10 @@ impl App {
     pub fn page_physics(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Physics").heading());
-            ui.label(RichText::new("What the machine would really do: gravity, the swing of the load, solid walls, air, liquid, flow and pressure").color(DIM));
+            ui.label(
+                RichText::new("What the machine would really do: gravity, the swing of the load, solid walls, air, liquid, flow and pressure")
+                    .color(DIM),
+            );
         });
         let active = self.physics_active();
         let mut changed = false;
@@ -270,7 +289,12 @@ impl App {
                     ui.label(RichText::new(m).color(WARN).size(13.0));
                 }
                 if r.is_object() {
-                    let blocked: Vec<&str> = ["X", "Y", "hoist"].iter().zip(r["blocked"].as_array().into_iter().flatten()).filter(|(_, b)| b.as_bool() == Some(true)).map(|(n, _)| *n).collect();
+                    let blocked: Vec<&str> = ["X", "Y", "hoist"]
+                        .iter()
+                        .zip(r["blocked"].as_array().into_iter().flatten())
+                        .filter(|(_, b)| b.as_bool() == Some(true))
+                        .map(|(n, _)| *n)
+                        .collect();
                     ui.label(format!(
                         "Held by a solid: {}. Hits {}, hardest {:.0} N. Cartons on belts {}, fallen {}, released {}.",
                         if blocked.is_empty() { "nothing".to_string() } else { blocked.join(", ") },
@@ -298,7 +322,11 @@ impl App {
                     ui.label(format!("{tag}: {pct:.0} % ({litres:.0} L)"));
                 }
                 let flows: Vec<String> = po.flows.iter().map(|(t, q)| format!("{t} {q:.0} L/min")).collect();
-                ui.label(RichText::new(format!("Pumps: {}", if flows.is_empty() { "none commanded".to_string() } else { flows.join(", ") })).color(DIM).size(13.0));
+                ui.label(
+                    RichText::new(format!("Pumps: {}", if flows.is_empty() { "none commanded".to_string() } else { flows.join(", ") }))
+                        .color(DIM)
+                        .size(13.0),
+                );
                 if !po.dry.is_empty() {
                     ui.label(RichText::new(format!("Running dry: {}", po.dry.join(", "))).color(egui::Color32::from_rgb(220, 60, 60)));
                 }
@@ -312,8 +340,16 @@ impl App {
         }
         if let Some(line) = &self.phys.line {
             let lo = self.phys.line_out.clone();
-            let summary = format!("{} belts, {} cartons in the model: {} on a belt or carried, {} fallen, {} released so far.", line.belts.len(), line.loads.len(), lo.on_belts, lo.fallen, self.phys.released);
-            let eyes: Vec<String> = line.belts.iter().zip(&lo.occupied).map(|(b, on)| format!("{} {}", b.id, if *on { "occupied" } else { "clear" })).collect();
+            let summary = format!(
+                "{} belts, {} cartons in the model: {} on a belt or carried, {} fallen, {} released so far.",
+                line.belts.len(),
+                line.loads.len(),
+                lo.on_belts,
+                lo.fallen,
+                self.phys.released
+            );
+            let eyes: Vec<String> =
+                line.belts.iter().zip(&lo.occupied).map(|(b, on)| format!("{} {}", b.id, if *on { "occupied" } else { "clear" })).collect();
             let mut clear = false;
             panel(ui, |ui| {
                 ui.label(RichText::new("Cartons on the belts").strong());
@@ -346,7 +382,10 @@ impl App {
                     ui.label(RichText::new(format!("{} ({})", blocked.join(", "), o.contact.clone().unwrap_or_default())).color(ERROR));
                 }
                 ui.label("Behind the PLC by");
-                ui.label(RichText::new(format!("X {:.0}  Y {:.0}  hoist {:.0} mm", o.following_error[0], o.following_error[1], o.following_error[2])).color(if o.following_error.iter().any(|e| e.abs() > 1.0) { WARN } else { DIM }));
+                ui.label(
+                    RichText::new(format!("X {:.0}  Y {:.0}  hoist {:.0} mm", o.following_error[0], o.following_error[1], o.following_error[2]))
+                        .color(if o.following_error.iter().any(|e| e.abs() > 1.0) { WARN } else { DIM }),
+                );
                 ui.end_row();
                 ui.label("In the liquid");
                 ui.label(RichText::new(format!("{:.0} %", o.immersion * 100.0)).color(INFO));
@@ -354,11 +393,19 @@ impl App {
                 ui.label(RichText::new(format!("{:.1} N", o.drag_n)).color(INFO));
                 ui.end_row();
                 ui.label("Hits so far");
-                ui.label(RichText::new(format!("{} (hardest {:.2} m/s)", self.phys.hits, self.phys.peak_impact)).color(if self.phys.hits > 0 { WARN } else { DIM }));
+                ui.label(RichText::new(format!("{} (hardest {:.2} m/s)", self.phys.hits, self.phys.peak_impact)).color(if self.phys.hits > 0 {
+                    WARN
+                } else {
+                    DIM
+                }));
                 ui.label("Air density");
                 ui.label(RichText::new(format!("{:.3} kg/m3", self.settings.physics.air_density())).color(INFO));
                 ui.end_row();
-                let rock = o.rock_deg.iter().map(|(n, a)| (n.clone(), a[0].abs().max(a[1].abs()))).fold((String::new(), 0.0_f64), |b, c| if c.1 > b.1 { c } else { b });
+                let rock = o
+                    .rock_deg
+                    .iter()
+                    .map(|(n, a)| (n.clone(), a[0].abs().max(a[1].abs())))
+                    .fold((String::new(), 0.0_f64), |b, c| if c.1 > b.1 { c } else { b });
                 ui.label("Tanks rocking");
                 if rock.1 > 0.02 {
                     ui.label(RichText::new(format!("{} by {:.2} deg", rock.0, rock.1)).color(WARN));
@@ -396,7 +443,13 @@ impl App {
                         ui.label(f.label).on_hover_text(f.help);
                         let mut v = self.settings.physics.get(f.key).unwrap_or(0.0);
                         let before = v;
-                        let r = ui.add(egui::DragValue::new(&mut v).range(f.min..=f.max).speed(f.step * 2.0).max_decimals(if f.step < 0.01 { 4 } else if f.step < 1.0 { 2 } else { 0 }));
+                        let r = ui.add(egui::DragValue::new(&mut v).range(f.min..=f.max).speed(f.step * 2.0).max_decimals(if f.step < 0.01 {
+                            4
+                        } else if f.step < 1.0 {
+                            2
+                        } else {
+                            0
+                        }));
                         r.on_hover_text(f.help);
                         ui.label(RichText::new(f.unit).color(DIM));
                         ui.end_row();
@@ -423,8 +476,19 @@ impl App {
         // the walls the physics uses are the setting; the design's own walls are changed by asking the design agent
         if (self.settings.physics.wall_thickness_mm - 0.0).abs() > 0.5 {
             panel(ui, |ui| {
-                ui.label(RichText::new(format!("The physics uses walls {:.0} mm thick; the drawn walls keep the design's thickness until the design is changed.", self.settings.physics.wall_thickness_mm)).color(WARN).size(13.0));
-                if ui.button("Ask the design agent to make the walls this thick").on_hover_text("Fills in the Engineering page; you send it from there").clicked() {
+                ui.label(
+                    RichText::new(format!(
+                        "The physics uses walls {:.0} mm thick; the drawn walls keep the design's thickness until the design is changed.",
+                        self.settings.physics.wall_thickness_mm
+                    ))
+                    .color(WARN)
+                    .size(13.0),
+                );
+                if ui
+                    .button("Ask the design agent to make the walls this thick")
+                    .on_hover_text("Fills in the Engineering page; you send it from there")
+                    .clicked()
+                {
                     let t = self.settings.physics.wall_thickness_mm;
                     self.eng.req = ittoot_bridge::engineering::ChangeRequest {
                         area: "All tanks (walls and floors)".into(),
@@ -621,7 +685,8 @@ mod tests {
         app.phys.eng.busy = true;
         app.phys.eng.loaded = Some(1);
         // a step answer: busy ends, its write cannot reach a PLC that is not linked and is offered again at the next step, the reply is kept
-        let body = json!({"writes": [{"key": "Physics_01.level_T_2", "value": 12.0, "bool": false}], "message": "", "levels": {"T-2": 12.0}}).to_string();
+        let body =
+            json!({"writes": [{"key": "Physics_01.level_T_2", "value": 12.0, "bool": false}], "message": "", "levels": {"T-2": 12.0}}).to_string();
         app.engine_answer("", "step", &body);
         assert!(!app.phys.eng.busy && app.phys.eng.unsent == vec!["Physics_01.level_T_2".to_string()]);
         assert_eq!(app.phys.eng.reply["levels"]["T-2"], 12.0);

@@ -130,10 +130,17 @@ pub fn cli_build(args: &[String]) {
         let (a, b) = p.split_once('-').unwrap_or((&p, &p));
         Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
     });
-    let input = BuildInput { table_pdf: get("--table").unwrap_or_default(), drawing_pdf: get("--drawing").unwrap_or_default(), drawing_pages: range, deep: args.iter().any(|a| a == "--deep") };
+    let input = BuildInput {
+        table_pdf: get("--table").unwrap_or_default(),
+        drawing_pdf: get("--drawing").unwrap_or_default(),
+        drawing_pages: range,
+        deep: args.iter().any(|a| a == "--deep"),
+    };
     match build(&input, |m| eprintln!("{m}")) {
         Ok(mut r) => {
-            if let Some(edits) = get("--edits").and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Vec<ittoot_io::Edit>>(&t).ok()) {
+            if let Some(edits) =
+                get("--edits").and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Vec<ittoot_io::Edit>>(&t).ok())
+            {
                 println!("{} corrections applied", ittoot_io::apply_edits(&mut r.points, &edits));
             }
             // the sources of every channel stay in the JSON; the list is sorted station, inputs first
@@ -146,7 +153,15 @@ pub fn cli_build(args: &[String]) {
                 println!("note: {n}");
             }
             for p in &r.points {
-                println!("{:<14} {:<8} {:<12} {:<26} | {:<30} | {}", p.station, p.address.siemens(), p.status.label(), p.final_name(), p.description, p.drawing_label);
+                println!(
+                    "{:<14} {:<8} {:<12} {:<26} | {:<30} | {}",
+                    p.station,
+                    p.address.siemens(),
+                    p.status.label(),
+                    p.final_name(),
+                    p.description,
+                    p.drawing_label
+                );
             }
             println!("{} points; {} drawing sheets read, {} with addresses", r.points.len(), r.sheets_read, r.sheets_with_addresses);
             if let Some(out) = get("--out") {
@@ -199,7 +214,9 @@ pub fn grid_debug(pdf_path: &str, page: u32) {
 
 /// `ittoot-bridge --io-export points.json --out folder`: write the list in every format.
 pub fn cli_export(file: &str, out: &str) {
-    let Ok(points) = std::fs::read_to_string(file).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Vec<IoPoint>>(&t).map_err(|e| e.to_string())) else {
+    let Ok(points) =
+        std::fs::read_to_string(file).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Vec<IoPoint>>(&t).map_err(|e| e.to_string()))
+    else {
         println!("could not read {file}");
         return;
     };

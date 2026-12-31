@@ -4,10 +4,10 @@
 //! Every command must be accepted (a colour naming a body Solidcraft does not have refuses the whole command), and each mesh
 //! body of a moving part must take its axis' state colour and get its own look back.
 //! usage: meshcheck <design folder> <control port> [shots folder]
-use ittoot_bridge::devices::{add_devices, colour_commands, Kind, Shade, MOVING_GREEN, OFF_RED};
+use ittoot_bridge::devices::{Kind, MOVING_GREEN, OFF_RED, Shade, add_devices, colour_commands};
 use ittoot_bridge::infer::{SensorPoint, StationPoint};
 use ittoot_bridge::model::{JointPlan, ModelPlan};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn app() -> solidcraft_control::auth::App {
     solidcraft_control::auth::App { name: "Solidcraft", data_dir: || None, env: |_| None, utc: |s| s.to_string(), default_port: 0 }
@@ -18,18 +18,49 @@ fn main() -> Result<(), String> {
     let dir = args.get(1).ok_or("usage: meshcheck <design folder> <control port> [shots folder]")?;
     let port = args.get(2).ok_or("no control port")?;
     let shots = args.get(3).cloned();
-    let design: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let script: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default())).map_err(|e| format!("no token: {e}"))?;
+    let design: Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let script: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default()))
+        .map_err(|e| format!("no token: {e}"))?;
     let mut conn = solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim()));
 
     // the PLC side as the bridge infers it: three axes, the stations of the design, the end limits of X
-    let j = |name: &str, letter: char, i: i64, hi: f64| JointPlan { name: name.into(), letter, axis_index: i, a: String::new(), b: String::new(), origin: [0.0; 3], axis: [0.0; 3], limits: (0.0, hi), drive_limits: (0.0, hi), map: Vec::new() };
-    let base = ModelPlan { joints: vec![j("Axis X", 'X', 0, 40000.0), j("Axis Y", 'Y', 1, 400.0), j("Axis Z", 'Z', 2, 1220.0)], ..Default::default() };
-    let stations: Vec<StationPoint> = design["geometry"]["stationX"].as_array().cloned().unwrap_or_default().iter().map(|s| StationPoint { name: s["id"].as_str().unwrap_or("").into(), x: s["x"].as_f64().unwrap_or(0.0), y: Some(0.0), z_up: Some(0.0), z_down: Some(1220.0), width: Some(300.0) }).collect();
+    let j = |name: &str, letter: char, i: i64, hi: f64| JointPlan {
+        name: name.into(),
+        letter,
+        axis_index: i,
+        a: String::new(),
+        b: String::new(),
+        origin: [0.0; 3],
+        axis: [0.0; 3],
+        limits: (0.0, hi),
+        drive_limits: (0.0, hi),
+        map: Vec::new(),
+    };
+    let base =
+        ModelPlan { joints: vec![j("Axis X", 'X', 0, 40000.0), j("Axis Y", 'Y', 1, 400.0), j("Axis Z", 'Z', 2, 1220.0)], ..Default::default() };
+    let stations: Vec<StationPoint> = design["geometry"]["stationX"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|s| StationPoint {
+            name: s["id"].as_str().unwrap_or("").into(),
+            x: s["x"].as_f64().unwrap_or(0.0),
+            y: Some(0.0),
+            z_up: Some(0.0),
+            z_down: Some(1220.0),
+            width: Some(300.0),
+        })
+        .collect();
     let mut plan = ittoot_bridge::designmodel::from_design(&base, &design, script, &stations)?;
     let reach = plan.joints.first().map(|j| j.limits.1).unwrap_or(0.0);
-    let sensors = [SensorPoint { axis: 0, pos: 0.0, name: "X low limit".into(), high_end: false }, SensorPoint { axis: 0, pos: reach, name: "X high limit".into(), high_end: true }];
+    let sensors = [
+        SensorPoint { axis: 0, pos: 0.0, name: "X low limit".into(), high_end: false },
+        SensorPoint { axis: 0, pos: reach, name: "X high limit".into(), high_end: true },
+    ];
     add_devices(&mut plan, &sensors, &stations, &[]);
     println!("plan: {} parts, {} joints, {} devices, {} mesh parts", plan.parts.len(), plan.joints.len(), plan.devices.len(), plan.meshes.len());
 
@@ -65,7 +96,8 @@ fn main() -> Result<(), String> {
         }
     };
     let motor = |name: &str, rgb: [u8; 3]| Shade { name: name.into(), kind: Kind::Motor, rgb, state: String::new(), number: String::new() };
-    let mesh_body = |part: &str| plan.meshes.iter().find(|m| plan.joints.iter().any(|j| j.b == part) && m.part == part).and_then(|m| m.bodies.first().cloned());
+    let mesh_body =
+        |part: &str| plan.meshes.iter().find(|m| plan.joints.iter().any(|j| j.b == part) && m.part == part).and_then(|m| m.bodies.first().cloned());
     let bridge = plan.joints.iter().find(|j| j.letter == 'X').map(|j| j.b.clone()).unwrap_or_default();
 
     bad += send("production look (own looks, no state colours)", &colour_commands(&plan, &[]), &mut conn);
@@ -92,7 +124,11 @@ fn main() -> Result<(), String> {
         }
     }
     // the moving parts move with their meshes: drive the axes as the bridge does
-    let drive: Vec<Value> = plan.joints.iter().map(|j| json!({"command": "joint.drive", "params": {"joint": j.name, "value": (j.drive_limits.0 + j.drive_limits.1) / 2.0, "quiet": true}})).collect();
+    let drive: Vec<Value> = plan
+        .joints
+        .iter()
+        .map(|j| json!({"command": "joint.drive", "params": {"joint": j.name, "value": (j.drive_limits.0 + j.drive_limits.1) / 2.0, "quiet": true}}))
+        .collect();
     bad += send("joints driven to mid travel", &drive, &mut conn);
     let mid = plan.joints.first().map(|j| (j.drive_limits.0 + j.drive_limits.1) / 2.0).unwrap_or(0.0);
     let _ = conn.ask("ui.camera", json!({"target": [x0 + mid, 0, 2200], "yaw": -0.9, "pitch": 0.25, "distance": 7000}));
@@ -101,10 +137,21 @@ fn main() -> Result<(), String> {
         let occ = format!("{}:1", m.part);
         match conn.ask("engine.execute", json!({"command": "occurrence.properties", "params": {"occurrence": occ}})) {
             Ok(v) => {
-                let xs: Vec<f64> = v["result"]["bodies"].as_array().cloned().unwrap_or_default().iter().filter(|b| m.bodies.iter().any(|x| b["name"] == x.name.as_str())).filter_map(|b| Some((b["bbox"]["min"][0].as_f64()? + b["bbox"]["max"][0].as_f64()?) / 2.0)).collect();
+                let xs: Vec<f64> = v["result"]["bodies"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|b| m.bodies.iter().any(|x| b["name"] == x.name.as_str()))
+                    .filter_map(|b| Some((b["bbox"]["min"][0].as_f64()? + b["bbox"]["max"][0].as_f64()?) / 2.0))
+                    .collect();
                 let at = xs.iter().sum::<f64>() / xs.len().max(1) as f64;
                 let ok = !xs.is_empty() && (at - (x0 + mid)).abs() < 600.0;
-                println!("{} the bridge's mesh moved with Gantry X: its bodies are centred at x {at:.0} mm, the joint at {:.0} mm", if ok { "OK  " } else { "FAIL" }, x0 + mid);
+                println!(
+                    "{} the bridge's mesh moved with Gantry X: its bodies are centred at x {at:.0} mm, the joint at {:.0} mm",
+                    if ok { "OK  " } else { "FAIL" },
+                    x0 + mid
+                );
                 if !ok {
                     bad += 1;
                 }

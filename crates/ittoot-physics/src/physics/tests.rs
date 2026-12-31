@@ -202,7 +202,11 @@ fn driven_sideways_into_a_tank_wall_the_carrier_stops_at_the_wall() {
     assert!((1675.0..=1760.0).contains(&x_stop), "{x_stop}");
     // the jig is tilted a little, so its upper corner is past the wall's plane, above the wall's rim: it is the lower part that rests on the wall
     let jig = w.load_obb(&w.rig.jig, w.st.carrier, w.st.phi);
-    let low_corner_x = (0..4).map(|i| jig.c[0] + (if i & 1 == 0 { 1.0 } else { -1.0 }) * jig.u[0][0] * jig.h[0] + (if i & 2 == 0 { 1.0 } else { -1.0 }) * jig.u[2][0] * jig.h[2]).fold(f64::MIN, f64::max);
+    let low_corner_x = (0..4)
+        .map(|i| {
+            jig.c[0] + (if i & 1 == 0 { 1.0 } else { -1.0 }) * jig.u[0][0] * jig.h[0] + (if i & 2 == 0 { 1.0 } else { -1.0 }) * jig.u[2][0] * jig.h[2]
+        })
+        .fold(f64::MIN, f64::max);
     assert!(low_corner_x > 2070.0 && jig.c[0] + jig.h[0] < 2090.0, "{low_corner_x}");
     // a load that is not blocked in Y can still move that way
     let o = w.step(0.05, [x, 100.0, 1000.0]);
@@ -420,7 +424,8 @@ fn however_the_carrier_is_driven_the_load_never_ends_up_inside_a_solid() {
     assert_eq!(inside, 0, "frames with the load inside a solid");
     let (_, inside) = never_inside(Physics { rock: false, ..Physics::default() }, 2000);
     assert_eq!(inside, 0);
-    let (_, inside) = never_inside(Physics { mount_stiffness_knm: 5.0, tank_mass: 50.0, restitution: 0.9, wall_thickness_mm: 120.0, ..Physics::default() }, 2000);
+    let (_, inside) =
+        never_inside(Physics { mount_stiffness_knm: 5.0, tank_mass: 50.0, restitution: 0.9, wall_thickness_mm: 120.0, ..Physics::default() }, 2000);
     assert_eq!(inside, 0, "loose tanks, thick walls, a lively bounce");
     // what is drawn is what is checked: an exaggerated swing hits the walls sooner, it never goes through them
     let (_, inside) = never_inside(Physics { sway_gain: 4.0, ..Physics::default() }, 2000);
@@ -520,7 +525,12 @@ fn a_tank_on_a_stand_rocks_until_it_touches_the_bund_and_no_further() {
     }
     let reach = (stand / 600.0_f64).atan();
     assert!(most > 0.5 * reach, "the tank rocked only {} degrees", most.to_degrees());
-    assert!(most <= reach + 1e-3, "the tank tilted {} degrees, past where its edge meets the bund ({} degrees)", most.to_degrees(), reach.to_degrees());
+    assert!(
+        most <= reach + 1e-3,
+        "the tank tilted {} degrees, past where its edge meets the bund ({} degrees)",
+        most.to_degrees(),
+        reach.to_degrees()
+    );
 }
 
 #[test]
@@ -544,7 +554,9 @@ fn the_jig_cannot_pass_through_equipment_that_is_not_a_tank() {
 /// Two transporters on one rail, as the design agent draws a plating line of two: A runs east from x 0, B west from x 6000, each with a
 /// bridge, a trolley, swing pins and a hook carrying an 800 mm jig; one tank between them.
 pub(crate) fn two_transporters() -> Json {
-    let mut parts = vec![json!({"name": "Rail", "grounded": true, "bodies": [{"name": "Rail south", "kind": "box", "corner": [-600, -1200, 3500], "size": [7200, 250, 300]}]})];
+    let mut parts = vec![
+        json!({"name": "Rail", "grounded": true, "bodies": [{"name": "Rail south", "kind": "box", "corner": [-600, -1200, 3500], "size": [7200, 250, 300]}]}),
+    ];
     let mut joints = Vec::new();
     for (id, x0, dir) in [("A", 0.0, 1.0), ("B", 6000.0, -1.0)] {
         let nm = format!("Transporter {id}");
@@ -576,7 +588,11 @@ fn the_hooks_of_a_design_and_their_joints_are_found_from_the_joints_not_the_name
     assert_eq!(one, vec![HookAxes { hook: "Gantry hook".into(), x: "Gantry X".into(), y: "Gantry Y".into(), z: "Hoist Z".into() }]);
     let two = hook_axes(&two_transporters());
     assert_eq!(two.len(), 2);
-    assert_eq!((two[1].hook.as_str(), two[1].x.as_str(), two[1].y.as_str(), two[1].z.as_str()), ("Transporter B hook", "Transporter B X", "Transporter B Y", "Transporter B Z"), "the swing joints between are passed over");
+    assert_eq!(
+        (two[1].hook.as_str(), two[1].x.as_str(), two[1].y.as_str(), two[1].z.as_str()),
+        ("Transporter B hook", "Transporter B X", "Transporter B Y", "Transporter B Z"),
+        "the swing joints between are passed over"
+    );
     let wb = World::from_design_hook(&two_transporters(), &Physics::default(), 1).expect("hook B");
     assert_eq!(wb.rig.axes[0].dir, [-1.0, 0.0, 0.0], "B runs west");
     assert_eq!(wb.carriers.len(), 2, "its bridge and its trolley");

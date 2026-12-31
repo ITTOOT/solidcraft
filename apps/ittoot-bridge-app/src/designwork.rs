@@ -27,7 +27,8 @@ fn base(url: &str) -> String {
 }
 
 pub fn get(url: &str, path: &str) -> Result<serde_json::Value, String> {
-    let resp = agent(QUICK).get(&format!("{}{path}", base(url))).call().map_err(|e| format!("cannot reach the design agent at {}: {e}", base(url)))?;
+    let resp =
+        agent(QUICK).get(&format!("{}{path}", base(url))).call().map_err(|e| format!("cannot reach the design agent at {}: {e}", base(url)))?;
     finish(resp)
 }
 

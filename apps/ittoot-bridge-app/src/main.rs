@@ -5,17 +5,17 @@
 
 mod condpage;
 mod designpage;
+mod designwork;
 mod engpage;
 mod fieldio;
 mod fieldsite;
 mod hmipage;
-mod physpage;
-mod jobpage;
-mod multi;
-mod designwork;
 mod iopage;
 mod iowork;
+mod jobpage;
+mod multi;
 mod pages;
+mod physpage;
 mod theme;
 mod widgets;
 #[cfg(windows)]
@@ -24,12 +24,12 @@ mod work;
 
 use ittoot_bridge::area::AreaRole;
 use ittoot_bridge::connection::{Connection, DeviceKind, LinkState, Protocol, Secrets};
-use ittoot_bridge::discover::{auto_config, suggestions, Discovery, ScanLimits, Suggestion};
-use ittoot_bridge::driver::Value;
-use ittoot_bridge::infer::{infer, station_points, Inference, Record};
-use ittoot_bridge::model::{self, ModelBinding, ModelPlan};
 use ittoot_bridge::discover::Suggestion as Sugg;
+use ittoot_bridge::discover::{Discovery, ScanLimits, Suggestion, auto_config, suggestions};
+use ittoot_bridge::driver::Value;
+use ittoot_bridge::infer::{Inference, Record, infer, station_points};
 use ittoot_bridge::intake::Intake;
+use ittoot_bridge::model::{self, ModelBinding, ModelPlan};
 use ittoot_bridge::settings::BridgeSettings;
 use ittoot_bridge::table::Table;
 use std::collections::HashMap;
@@ -387,7 +387,13 @@ impl App {
     }
 
     fn areas_key(&self) -> String {
-        self.settings.areas.iter().filter(|a| a.enabled).map(|a| format!("{:?}|{:?}|{}|{:?}", a.role, a.kind, a.source, a.connection)).collect::<Vec<_>>().join("\n")
+        self.settings
+            .areas
+            .iter()
+            .filter(|a| a.enabled)
+            .map(|a| format!("{:?}|{:?}|{}|{:?}", a.role, a.kind, a.source, a.connection))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn save(&mut self) {
@@ -424,7 +430,10 @@ impl App {
                     let w = ittoot_bridge::infer::words(k);
                     w.iter().any(|x| x == "actual") && w.iter().any(|x| x == "position")
                 })
-                .map(|k| Suggestion { value: k.clone(), detail: k.rsplit('.').take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(".") })
+                .map(|k| Suggestion {
+                    value: k.clone(),
+                    detail: k.rsplit('.').take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("."),
+                })
                 .collect();
             self.plan_key.clear(); // bind again against the new signals
         }
@@ -443,10 +452,15 @@ impl App {
             self.roles_key.clear(); // read the documents again
         }
 
-        let done: Vec<String> = self.test_jobs.iter().filter_map(|(k, j)| j.poll().map(|r| (k.clone(), r))).map(|(k, r)| {
-            self.tests.insert(k.clone(), r);
-            k
-        }).collect();
+        let done: Vec<String> = self
+            .test_jobs
+            .iter()
+            .filter_map(|(k, j)| j.poll().map(|r| (k.clone(), r)))
+            .map(|(k, r)| {
+                self.tests.insert(k.clone(), r);
+                k
+            })
+            .collect();
         for k in done {
             self.test_jobs.remove(&k);
         }
@@ -485,7 +499,13 @@ impl App {
                     self.design_stamp += 1;
                     self.settings.design_model_dir = folder.clone();
                     if !self.pending_model.is_empty() {
-                        let mp = ittoot_bridge::job::ModelProject { name: std::mem::take(&mut self.pending_model), kind: ittoot_bridge::job::ModelKind::Design, design_dir: folder, plc_project: self.settings.projects.first().cloned().unwrap_or_default(), ..Default::default() };
+                        let mp = ittoot_bridge::job::ModelProject {
+                            name: std::mem::take(&mut self.pending_model),
+                            kind: ittoot_bridge::job::ModelKind::Design,
+                            design_dir: folder,
+                            plc_project: self.settings.projects.first().cloned().unwrap_or_default(),
+                            ..Default::default()
+                        };
                         let name = mp.name.clone();
                         match ittoot_bridge::job::save_model(&self.settings.job, &mp) {
                             Ok(_) => {
@@ -516,7 +536,22 @@ impl App {
         self.update_devices();
         self.update_slots();
         self.pump_solid();
-        if self.build_job.is_some() || self.auto_job.is_some() || self.intake_job.is_some() || !self.test_jobs.is_empty() || self.db.list_job.is_some() || self.db.page_job.is_some() || !self.pollers.is_empty() || !self.runs.is_empty() || self.demo_on || self.eng.job.is_some() || self.design_job.is_some() || self.io.job.is_some() || matches!(self.page, Page::Design) || self.design.chat_job.is_some() || self.design.design_job.is_some() {
+        if self.build_job.is_some()
+            || self.auto_job.is_some()
+            || self.intake_job.is_some()
+            || !self.test_jobs.is_empty()
+            || self.db.list_job.is_some()
+            || self.db.page_job.is_some()
+            || !self.pollers.is_empty()
+            || !self.runs.is_empty()
+            || self.demo_on
+            || self.eng.job.is_some()
+            || self.design_job.is_some()
+            || self.io.job.is_some()
+            || matches!(self.page, Page::Design)
+            || self.design.chat_job.is_some()
+            || self.design.design_job.is_some()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(if self.demo_on { 50 } else { 150 }));
         }
     }
@@ -552,8 +587,20 @@ impl App {
             }
         }
         // a design model chosen on the command line or kept in the settings is a design model whatever kind was last picked
-        let kind = if self.design_model.is_some() && self.active_kind == ittoot_bridge::job::ModelKind::Template { ittoot_bridge::job::ModelKind::Design } else { self.active_kind };
-        let build_key = format!("{:?}|{}|{}|{}|{}|{:?}", kind, self.records.len(), self.all_keys.len(), self.design_stamp, self.roles.len(), self.inference.get("axis0.length").map(|v| v.value));
+        let kind = if self.design_model.is_some() && self.active_kind == ittoot_bridge::job::ModelKind::Template {
+            ittoot_bridge::job::ModelKind::Design
+        } else {
+            self.active_kind
+        };
+        let build_key = format!(
+            "{:?}|{}|{}|{}|{}|{:?}",
+            kind,
+            self.records.len(),
+            self.all_keys.len(),
+            self.design_stamp,
+            self.roles.len(),
+            self.inference.get("axis0.length").map(|v| v.value)
+        );
         if self.plan.is_none() || build_key != self.plan_build_key {
             self.plan_build_key = build_key;
             let _ = &stations;
@@ -600,7 +647,11 @@ impl App {
         let title = self.settings.job.title();
         let application = self.settings.job.application().to_string();
         let project = ittoot_bridge::job::safe(model);
-        let url = if self.settings.design_agent.trim().is_empty() { designwork::DEFAULT_URL.to_string() } else { self.settings.design_agent.trim().to_string() };
+        let url = if self.settings.design_agent.trim().is_empty() {
+            designwork::DEFAULT_URL.to_string()
+        } else {
+            self.settings.design_agent.trim().to_string()
+        };
         let mut sorted = stations.clone();
         sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
         let n = sorted.len();
@@ -608,8 +659,22 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let role = if i == 0 { "load" } else if i + 1 == n { "unload" } else if i % 2 == 1 { "process" } else { "rinse" };
-                let chem = if role == "process" { "acid" } else if role == "rinse" { "water" } else { "none" };
+                let role = if i == 0 {
+                    "load"
+                } else if i + 1 == n {
+                    "unload"
+                } else if i % 2 == 1 {
+                    "process"
+                } else {
+                    "rinse"
+                };
+                let chem = if role == "process" {
+                    "acid"
+                } else if role == "rinse" {
+                    "water"
+                } else {
+                    "none"
+                };
                 serde_json::json!({"id": format!("T{}", i + 1), "label": s.name, "role": role, "chemistry": chem})
             })
             .collect();
@@ -618,9 +683,16 @@ impl App {
         let standard = self.settings.model_standard.name();
         self.design_msg = "asking the design agent...".into();
         self.design_job = Some(Job::spawn(move || {
-            let r = designwork::post(&url, "/api/design", &serde_json::json!({"project": project, "spec": spec, "output_dir": output_dir, "model_standard": standard}), false)?;
+            let r = designwork::post(
+                &url,
+                "/api/design",
+                &serde_json::json!({"project": project, "spec": spec, "output_dir": output_dir, "model_standard": standard}),
+                false,
+            )?;
             let folder = r["folder"].as_str().ok_or("the agent gave no folder")?.to_string();
-            load_design_dir(std::path::Path::new(&folder)).map(|(d, s)| (d, s, folder)).ok_or_else(|| "the design files could not be read".to_string())
+            load_design_dir(std::path::Path::new(&folder))
+                .map(|(d, s)| (d, s, folder))
+                .ok_or_else(|| "the design files could not be read".to_string())
         }));
     }
 
@@ -650,7 +722,7 @@ impl App {
 
     /// What each motor, sensor and peripheral shows now, and the colours pushed to Solidcraft when one changes.
     fn update_devices(&mut self) {
-        use ittoot_bridge::devices::{colour_commands, shades, Motion};
+        use ittoot_bridge::devices::{Motion, colour_commands, shades};
         let Some(plan) = self.plan.clone() else { return };
         let position = multi::positions(&plan, &self.bindings, &self.live);
         if let (Some(d), true) = (&self.demo, self.demo_on) {
@@ -849,7 +921,9 @@ fn main() -> eframe::Result {
     let shot_path = arg(&args, "--shot");
     let demo = arg(&args, "--demo");
     let page = arg(&args, "--page");
-    let mut app = App::new((shot_path.is_none() && demo.is_none() && !args.iter().any(|a| a == "--save-deployment")) || args.iter().any(|a| a == "--load-settings"));
+    let mut app = App::new(
+        (shot_path.is_none() && demo.is_none() && !args.iter().any(|a| a == "--save-deployment")) || args.iter().any(|a| a == "--load-settings"),
+    );
     if let Some(p) = &demo {
         app.demo(p);
     }
@@ -862,7 +936,10 @@ fn main() -> eframe::Result {
         app.page = *p;
     }
     if let Some(f) = arg(&args, "--io-load") {
-        if let Ok(points) = std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Vec<ittoot_io::IoPoint>>(&t).map_err(|e| e.to_string())) {
+        if let Ok(points) = std::fs::read_to_string(&f)
+            .map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str::<Vec<ittoot_io::IoPoint>>(&t).map_err(|e| e.to_string()))
+        {
             app.io.summary = format!("{} channels loaded from {f}", points.len());
             app.io.points = points;
             app.io_rename();
@@ -900,7 +977,13 @@ fn main() -> eframe::Result {
     app.autorun = u8::from(args.iter().any(|a| a == "--go"));
     if let Some(site) = arg(&args, "--site") {
         let port = arg(&args, "--site-solidcraft").and_then(|p| p.parse::<u16>().ok());
-        let opts = fieldsite::FieldOptions { write: args.iter().any(|a| a == "--site-write"), solidcraft: port, build: port.is_some() && !args.iter().any(|a| a == "--site-no-build"), scenarios: arg(&args, "--site-scenarios"), ..Default::default() };
+        let opts = fieldsite::FieldOptions {
+            write: args.iter().any(|a| a == "--site-write"),
+            solidcraft: port,
+            build: port.is_some() && !args.iter().any(|a| a == "--site-no-build"),
+            scenarios: arg(&args, "--site-scenarios"),
+            ..Default::default()
+        };
         app.field = Some(fieldsite::spawn(site, opts));
     }
     app.demo_on = args.iter().any(|a| a == "--cycle");
@@ -911,8 +994,16 @@ fn main() -> eframe::Result {
     if let Some(p) = shot_path {
         app.shot = Some(Shot { path: PathBuf::from(p), frames: 0, requested: false, result: Default::default() });
     }
-    let size = arg(&args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))).unwrap_or([1500.0, 920.0]);
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([520.0, 480.0]).with_title("ITTOOT Solidcraft - OT Connection Bridge"), ..Default::default() };
+    let size = arg(&args, "--size")
+        .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])))
+        .unwrap_or([1500.0, 920.0]);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size(size)
+            .with_min_inner_size([520.0, 480.0])
+            .with_title("ITTOOT Solidcraft - OT Connection Bridge"),
+        ..Default::default()
+    };
     eframe::run_native(
         "ittoot-bridge",
         options,

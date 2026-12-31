@@ -2,12 +2,12 @@
 //! names the folder the files go in), which PLC project is read, and which model project is shown, with a way to make a
 //! new model from the gantry template, from the design agent's rail and tanks, or from scratch.
 
+use crate::App;
 use crate::theme::*;
 use crate::widgets::*;
-use crate::App;
 use egui::{RichText, Ui};
 use ittoot_bridge::connection::LinkState;
-use ittoot_bridge::job::{self, FreeBinding, ModelKind, ModelProject, PlcLink, PROJECT_TYPES};
+use ittoot_bridge::job::{self, FreeBinding, ModelKind, ModelProject, PROJECT_TYPES, PlcLink};
 
 enum Act {
     None,
@@ -49,7 +49,12 @@ impl App {
             let rest: Vec<String> = self.settings.projects.iter().filter(|p| !order.contains(p)).cloned().collect();
             order.extend(rest);
             self.settings.projects = order;
-            self.settings.project_links = m.plcs.iter().filter(|p| !p.project.is_empty() && !p.connection.is_empty()).map(|p| (p.project.clone(), p.connection.clone())).collect();
+            self.settings.project_links = m
+                .plcs
+                .iter()
+                .filter(|p| !p.project.is_empty() && !p.connection.is_empty())
+                .map(|p| (p.project.clone(), p.connection.clone()))
+                .collect();
             if let Some(first) = self.settings.projects.first().and_then(|p| self.settings.project_links.get(p)).cloned() {
                 self.settings.active_link = Some(first);
             }
@@ -67,7 +72,17 @@ impl App {
         let Some(name) = self.settings.model_project.clone() else { return };
         let Some(mut mp) = self.model_projects.iter().find(|m| m.name == name).cloned() else { return };
         mp.free = self.scratch.clone();
-        mp.plcs = self.settings.projects.iter().map(|p| PlcLink { project: p.clone(), connection: self.settings.project_links.get(p).cloned().unwrap_or_else(|| if self.settings.projects.first() == Some(p) { self.settings.active_link.clone().unwrap_or_default() } else { String::new() }) }).collect();
+        mp.plcs = self
+            .settings
+            .projects
+            .iter()
+            .map(|p| PlcLink {
+                project: p.clone(),
+                connection: self.settings.project_links.get(p).cloned().unwrap_or_else(|| {
+                    if self.settings.projects.first() == Some(p) { self.settings.active_link.clone().unwrap_or_default() } else { String::new() }
+                }),
+            })
+            .collect();
         if mp.kind == ModelKind::Design {
             mp.design_dir = self.settings.design_model_dir.clone();
         }
@@ -101,7 +116,8 @@ impl App {
             self.start_design_model(&name);
             return;
         }
-        let mp = ModelProject { name: name.clone(), kind, plc_project: self.settings.projects.first().cloned().unwrap_or_default(), ..Default::default() };
+        let mp =
+            ModelProject { name: name.clone(), kind, plc_project: self.settings.projects.first().cloned().unwrap_or_default(), ..Default::default() };
         match job::save_model(&self.settings.job, &mp) {
             Ok(p) => {
                 self.job_msg = format!("Model project saved: {}", p.display());
@@ -122,7 +138,13 @@ impl App {
         let before = self.settings.job.clone();
         let folder = self.settings.job.folder();
         let plcs: Vec<String> = self.settings.projects.clone();
-        let conns: Vec<(String, String)> = self.settings.connections.iter().filter(|c| c.protocol != ittoot_bridge::connection::Protocol::Simulated).map(|c| (c.id.clone(), c.name.clone())).collect();
+        let conns: Vec<(String, String)> = self
+            .settings
+            .connections
+            .iter()
+            .filter(|c| c.protocol != ittoot_bridge::connection::Protocol::Simulated)
+            .map(|c| (c.id.clone(), c.name.clone()))
+            .collect();
         let models: Vec<ModelProject> = self.model_projects.clone();
         let current = self.settings.model_project.clone();
         panel(ui, |ui| {
@@ -145,17 +167,15 @@ impl App {
                 ui.add_sized([520.0, 24.0], egui::TextEdit::singleline(&mut self.settings.job.root).hint_text(job::DEFAULT_ROOT));
                 ui.end_row();
             });
-            ui.horizontal_wrapped(|ui| {
-                match &folder {
-                    Some(f) => {
-                        ui.label(RichText::new(format!("Title: {}", self.settings.job.title())).strong());
-                        ui.label(RichText::new(format!("Everything for this job is saved in {}", f.display())).color(DIM).size(12.0));
-                        if ui.button("Open the folder").clicked() {
-                            act = Act::OpenFolder;
-                        }
+            ui.horizontal_wrapped(|ui| match &folder {
+                Some(f) => {
+                    ui.label(RichText::new(format!("Title: {}", self.settings.job.title())).strong());
+                    ui.label(RichText::new(format!("Everything for this job is saved in {}", f.display())).color(DIM).size(12.0));
+                    if ui.button("Open the folder").clicked() {
+                        act = Act::OpenFolder;
                     }
-                    None => chip(ui, "no job number yet: files go to the app's own data folder until there is one", WARN),
                 }
+                None => chip(ui, "no job number yet: files go to the app's own data folder until there is one", WARN),
             });
             ui.add_space(8.0);
             ui.label(RichText::new("PLC project and model project").strong());
@@ -173,7 +193,11 @@ impl App {
                     }
                     ui.label(RichText::new(plc_label(p)).strong()).on_hover_text(p);
                     let linked = if i == 0 { self.settings.active_link.clone() } else { self.settings.project_links.get(p).cloned() };
-                    let linked_name = linked.as_ref().and_then(|id| conns.iter().find(|(c, _)| c == id)).map(|(_, n)| n.clone()).unwrap_or_else(|| "none: the start values in its sources".into());
+                    let linked_name = linked
+                        .as_ref()
+                        .and_then(|id| conns.iter().find(|(c, _)| c == id))
+                        .map(|(_, n)| n.clone())
+                        .unwrap_or_else(|| "none: the start values in its sources".into());
                     egui::ComboBox::from_id_salt(("plc-link", p)).width(320.0).selected_text(linked_name).show_ui(ui, |ui| {
                         if ui.selectable_label(linked.is_none(), "none: the start values in its sources").clicked() {
                             act = Act::LinkPlc(p.clone(), None);

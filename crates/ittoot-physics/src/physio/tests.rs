@@ -28,7 +28,8 @@ fn the_block_for_each_application_has_exactly_the_members_the_standard_links_nam
     let s = scl(&hoist, &["T2".to_string(), "T2".to_string(), "T3".to_string()]);
     // a tank named twice gives one member; every axis flag is there
     assert_eq!(s.matches("fill_T2 :").count(), 1);
-    for want in ["blockedX : Bool", "blockedY : Bool", "blockedHoist : Bool", "slack : Bool", "overload : Bool", "contact : Bool", "drain_T3 : Real"] {
+    for want in ["blockedX : Bool", "blockedY : Bool", "blockedHoist : Bool", "slack : Bool", "overload : Bool", "contact : Bool", "drain_T3 : Real"]
+    {
         assert!(s.contains(want), "{want}");
     }
     assert!(s.starts_with("// Physics_01") && s.contains("DATA_BLOCK \"Physics_01\"") && s.trim_end().ends_with("END_DATA_BLOCK"));

@@ -50,7 +50,28 @@ pub fn classify(path: &Path) -> DocKind {
     if ap || ext == "scl" || ext == "awl" || ext == "zap18" || ext == "zap17" || ext == "zap19" || ext == "l5x" || ext == "acd" {
         return DocKind::PlcCode;
     }
-    if matches!(ext.as_str(), "step" | "stp" | "iges" | "igs" | "stl" | "obj" | "3mf" | "glb" | "gltf" | "sldprt" | "sldasm" | "ipt" | "iam" | "prt" | "x_t" | "x_b" | "sat" | "fcstd") || ext == "sc" {
+    if matches!(
+        ext.as_str(),
+        "step"
+            | "stp"
+            | "iges"
+            | "igs"
+            | "stl"
+            | "obj"
+            | "3mf"
+            | "glb"
+            | "gltf"
+            | "sldprt"
+            | "sldasm"
+            | "ipt"
+            | "iam"
+            | "prt"
+            | "x_t"
+            | "x_b"
+            | "sat"
+            | "fcstd"
+    ) || ext == "sc"
+    {
         return DocKind::Cad;
     }
     if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "heic" | "webp" | "tif" | "tiff" | "bmp") {
@@ -77,7 +98,9 @@ pub fn classify(path: &Path) -> DocKind {
     if has(&["schematic", "circuit", "wiring", "electrical", "p&id", "pid"]) {
         return DocKind::Schematic;
     }
-    if matches!(ext.as_str(), "dwg" | "dxf" | "dwf") || (ext == "pdf" && has(&["drawing", "layout", "general arrangement", "ga_", "ga-", "elevation", "dim"])) {
+    if matches!(ext.as_str(), "dwg" | "dxf" | "dwf")
+        || (ext == "pdf" && has(&["drawing", "layout", "general arrangement", "ga_", "ga-", "elevation", "dim"]))
+    {
         return DocKind::Drawing;
     }
     DocKind::Other
@@ -101,9 +124,24 @@ pub struct Requirement {
 pub const REQUIREMENTS: &[Requirement] = &[
     Requirement { label: "PLC code", any_of: &[DocKind::PlcCode], required: true, why: "Tells the model which signals exist and what they do." },
     Requirement { label: "I/O list", any_of: &[DocKind::IoList], required: true, why: "Maps every input and output to a device in the model." },
-    Requirement { label: "Description of the machine", any_of: &[DocKind::Fds, DocKind::Dds, DocKind::Brief, DocKind::Booklet], required: true, why: "FDS, DDS, brief or booklet: what the machine is and how it moves." },
-    Requirement { label: "Mechanical layout", any_of: &[DocKind::Drawing, DocKind::Cad], required: true, why: "Sizes and positions of the parts to model." },
-    Requirement { label: "Electrical schematics", any_of: &[DocKind::Schematic], required: false, why: "Confirms the sensors, drives and safety wiring." },
+    Requirement {
+        label: "Description of the machine",
+        any_of: &[DocKind::Fds, DocKind::Dds, DocKind::Brief, DocKind::Booklet],
+        required: true,
+        why: "FDS, DDS, brief or booklet: what the machine is and how it moves.",
+    },
+    Requirement {
+        label: "Mechanical layout",
+        any_of: &[DocKind::Drawing, DocKind::Cad],
+        required: true,
+        why: "Sizes and positions of the parts to model.",
+    },
+    Requirement {
+        label: "Electrical schematics",
+        any_of: &[DocKind::Schematic],
+        required: false,
+        why: "Confirms the sensors, drives and safety wiring.",
+    },
     Requirement { label: "HMI / SCADA", any_of: &[DocKind::HmiCode], required: false, why: "Shows the names and screens operators use." },
     Requirement { label: "Photos", any_of: &[DocKind::Photo], required: false, why: "Appearance and details the drawings leave out." },
 ];

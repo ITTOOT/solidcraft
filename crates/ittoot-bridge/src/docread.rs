@@ -109,7 +109,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ittoot-bridge-doc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("b.html");
-        std::fs::write(&f, "<html><style>p{color:red}</style><body><p>Axes X &amp; Y (gantry)</p><script>var a='<b>';</script></body></html>").unwrap();
+        std::fs::write(&f, "<html><style>p{color:red}</style><body><p>Axes X &amp; Y (gantry)</p><script>var a='<b>';</script></body></html>")
+            .unwrap();
         let t = read_text(&f).unwrap();
         assert!(t.contains("Axes X & Y (gantry)"), "{t:?}");
         assert!(!t.contains("color") && !t.contains("var a"));

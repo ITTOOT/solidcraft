@@ -371,8 +371,7 @@ pub(crate) fn prefilter(studio: Equirect) -> (Vec<Equirect>, Equirect) {
     let mut levels = Vec::new();
     for k in 0..SPECULAR_LEVELS {
         let width = (SPECULAR_WIDTH >> k).max(4);
-        let level =
-            if k == 0 { resampled(&source(width), width) } else { prefiltered(&pyramid, k as f32 / (SPECULAR_LEVELS - 1) as f32, width) };
+        let level = if k == 0 { resampled(&source(width), width) } else { prefiltered(&pyramid, k as f32 / (SPECULAR_LEVELS - 1) as f32, width) };
         levels.push(level);
     }
     let diffuse = irradiance(&source(IRRADIANCE_WIDTH / 2), IRRADIANCE_WIDTH);

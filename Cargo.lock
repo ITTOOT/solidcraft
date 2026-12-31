@@ -3681,6 +3681,7 @@ dependencies = [
  "ittoot-opcua",
  "serde_json",
  "solidcraft-control",
+ "solidcraft-ui-kit",
  "ureq",
  "windows",
 ]

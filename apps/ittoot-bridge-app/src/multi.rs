@@ -8,8 +8,8 @@
 //! a Solidcraft assigned another one gets a `Slot` of its own (its plan, its bindings, its device colours) that reads the
 //! same live values, so one PLC can drive any number of models at once.
 
-use crate::work::{self, PollMsg, Poller};
 use crate::App;
+use crate::work::{self, PollMsg, Poller};
 use ittoot_bridge::connection::{LinkState, Protocol};
 use ittoot_bridge::devices::{self, Motion, Shade};
 use ittoot_bridge::driver::Value;
@@ -58,7 +58,12 @@ pub fn positions(plan: &ModelPlan, bindings: &[ModelBinding], live: &HashMap<Str
 
 /// The speed of each axis from how far its position moved since it last changed (a PLC is read about twice a second);
 /// it holds until the position has been still for a moment.
-pub fn track_speeds(track: &mut HashMap<i64, (f64, Instant)>, moved_at: &mut HashMap<i64, Instant>, speeds: &mut HashMap<i64, f64>, position: &HashMap<i64, f64>) {
+pub fn track_speeds(
+    track: &mut HashMap<i64, (f64, Instant)>,
+    moved_at: &mut HashMap<i64, Instant>,
+    speeds: &mut HashMap<i64, f64>,
+    position: &HashMap<i64, f64>,
+) {
     let now = Instant::now();
     for (a, v) in position {
         match track.get(a).copied() {
@@ -115,7 +120,13 @@ impl App {
     /// Build, refresh and colour the slots of the Solidcrafts that show a model project other than the page's.
     pub fn update_slots(&mut self) {
         let page = self.settings.model_project.clone();
-        let wanted: Vec<(String, String)> = self.settings.models.iter().filter(|m| !m.model_project.is_empty() && Some(&m.model_project) != page.as_ref()).map(|m| (m.id.clone(), m.model_project.clone())).collect();
+        let wanted: Vec<(String, String)> = self
+            .settings
+            .models
+            .iter()
+            .filter(|m| !m.model_project.is_empty() && Some(&m.model_project) != page.as_ref())
+            .map(|m| (m.id.clone(), m.model_project.clone()))
+            .collect();
         self.slots.retain(|id, _| wanted.iter().any(|(i, _)| i == id));
         for (id, name) in wanted {
             let Some(mp) = self.model_projects.iter().find(|m| m.name == name).cloned() else { continue };
@@ -126,8 +137,21 @@ impl App {
                     let design = if mp.kind == ModelKind::Design { crate::load_design_dir(std::path::Path::new(&mp.design_dir)) } else { None };
                     let plan = self.plan_for(mp.kind, design.as_ref()).ok();
                     let keys: Vec<&str> = self.all_keys.iter().map(String::as_str).collect();
-                    let bindings = plan.as_ref().map(|p| model::effective(p, &model::auto_bind(p, &keys), &self.settings.bindings)).unwrap_or_default();
-                    Slot { key, project: name.clone(), kind: mp.kind, plan, bindings, scratch: mp.free.clone(), shades: Vec::new(), colour_sent: String::new(), track: HashMap::new(), moved_at: HashMap::new(), speeds: HashMap::new() }
+                    let bindings =
+                        plan.as_ref().map(|p| model::effective(p, &model::auto_bind(p, &keys), &self.settings.bindings)).unwrap_or_default();
+                    Slot {
+                        key,
+                        project: name.clone(),
+                        kind: mp.kind,
+                        plan,
+                        bindings,
+                        scratch: mp.free.clone(),
+                        shades: Vec::new(),
+                        colour_sent: String::new(),
+                        track: HashMap::new(),
+                        moved_at: HashMap::new(),
+                        speeds: HashMap::new(),
+                    }
                 }
             };
             if let Some(plan) = slot.plan.clone() {
@@ -135,7 +159,8 @@ impl App {
                 track_speeds(&mut slot.track, &mut slot.moved_at, &mut slot.speeds, &position);
                 slot.shades = devices::shades(&plan, &Motion { position: &position, speed: &slot.speeds, live: &self.live, keys: &self.all_keys });
                 let testing = self.settings.model_look.is_testing();
-                let colour_key: String = if testing { slot.shades.iter().map(|s| format!("{:?}", s.rgb)).collect() } else { "production".to_string() };
+                let colour_key: String =
+                    if testing { slot.shades.iter().map(|s| format!("{:?}", s.rgb)).collect() } else { "production".to_string() };
                 if colour_key != slot.colour_sent {
                     slot.colour_sent = colour_key;
                     if let Some(r) = self.runs.get(&id)
@@ -291,7 +316,18 @@ mod tests {
     use ittoot_bridge::model::JointPlan;
 
     fn plan() -> ModelPlan {
-        let j = |name: &str, i: i64| JointPlan { name: name.into(), letter: 'X', axis_index: i, a: String::new(), b: String::new(), origin: [0.0; 3], axis: [0.0; 3], limits: (0.0, 100.0), drive_limits: (0.0, 100.0), map: Vec::new() };
+        let j = |name: &str, i: i64| JointPlan {
+            name: name.into(),
+            letter: 'X',
+            axis_index: i,
+            a: String::new(),
+            b: String::new(),
+            origin: [0.0; 3],
+            axis: [0.0; 3],
+            limits: (0.0, 100.0),
+            drive_limits: (0.0, 100.0),
+            map: Vec::new(),
+        };
         ModelPlan { joints: vec![j("A", 0), j("B", 1)], ..Default::default() }
     }
 
@@ -299,7 +335,10 @@ mod tests {
     fn positions_come_from_each_models_own_bindings_of_the_same_live_values() {
         let live: HashMap<String, Value> = [("x".to_string(), Value::Real(40.0)), ("plc2::y".to_string(), Value::Int(7))].into();
         let page = vec![ModelBinding { joint: "A".into(), key: "x".into(), scale: 1.0, offset: 0.0, auto: false }];
-        let other = vec![ModelBinding { joint: "A".into(), key: "plc2::y".into(), scale: 2.0, offset: 1.0, auto: false }, ModelBinding { joint: "B".into(), key: "x".into(), scale: 1.0, offset: 0.0, auto: false }];
+        let other = vec![
+            ModelBinding { joint: "A".into(), key: "plc2::y".into(), scale: 2.0, offset: 1.0, auto: false },
+            ModelBinding { joint: "B".into(), key: "x".into(), scale: 1.0, offset: 0.0, auto: false },
+        ];
         assert_eq!(positions(&plan(), &page, &live).get(&0), Some(&40.0));
         let p2 = positions(&plan(), &other, &live);
         assert_eq!((p2.get(&0), p2.get(&1)), (Some(&15.0), Some(&40.0)), "another model, another PLC's signal, the same live map");

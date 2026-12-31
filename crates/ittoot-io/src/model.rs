@@ -96,7 +96,11 @@ impl Address {
             return Some(Address { kind: if input { IoKind::AnalogIn } else { IoKind::AnalogOut }, byte, bit: 0 });
         }
         let (b, bit) = rest.split_once('.')?;
-        Some(Address { kind: if input { IoKind::DigitalIn } else { IoKind::DigitalOut }, byte: b.parse().ok()?, bit: bit.parse().ok().filter(|x| *x < 8)? })
+        Some(Address {
+            kind: if input { IoKind::DigitalIn } else { IoKind::DigitalOut },
+            byte: b.parse().ok()?,
+            bit: bit.parse().ok().filter(|x| *x < 8)?,
+        })
     }
 }
 
@@ -139,7 +143,6 @@ pub struct IoSet {
     pub points: Vec<IoPoint>,
     pub warnings: Vec<String>,
 }
-
 
 #[cfg(test)]
 mod tests {

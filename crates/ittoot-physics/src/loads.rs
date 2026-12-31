@@ -32,7 +32,22 @@ pub struct Loads {
 
 impl Default for Loads {
     fn default() -> Self {
-        Loads { on: 1.0, traction: 0.35, restitution: 0.15, creator_every_s: 6.0, creator_spread_s: 2.0, first_after_s: 2.0, start_at_belt_speed: 1.0, congestion_mm: 150.0, end_stop: 1.0, floor_clear_s: 10.0, pick_wait_s: 4.0, pick_cycle_s: 3.0, belt_speed_mm_s: 0.0, pec_mm: 100.0 }
+        Loads {
+            on: 1.0,
+            traction: 0.35,
+            restitution: 0.15,
+            creator_every_s: 6.0,
+            creator_spread_s: 2.0,
+            first_after_s: 2.0,
+            start_at_belt_speed: 1.0,
+            congestion_mm: 150.0,
+            end_stop: 1.0,
+            floor_clear_s: 10.0,
+            pick_wait_s: 4.0,
+            pick_cycle_s: 3.0,
+            belt_speed_mm_s: 0.0,
+            pec_mm: 100.0,
+        }
     }
 }
 
@@ -103,9 +118,15 @@ pub enum Phase {
     Parked,
     OnBelt,
     /// The robot is carrying it: seconds into the move, from where, to where (x, belt top).
-    Carried { t: f64, from: f64, to: f64 },
+    Carried {
+        t: f64,
+        from: f64,
+        to: f64,
+    },
     Falling,
-    Floor { t: f64 },
+    Floor {
+        t: f64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -165,7 +186,14 @@ impl Line {
         }
         let mut belts: Vec<Belt> = belts_j
             .iter()
-            .map(|b| Belt { id: b["id"].as_str().unwrap_or("belt").to_string(), x0: num(&b["x0"]), x1: num(&b["x1"]), y: num(&b["y"]), top: num(&b["topMm"]), plate: false })
+            .map(|b| Belt {
+                id: b["id"].as_str().unwrap_or("belt").to_string(),
+                x0: num(&b["x0"]),
+                x1: num(&b["x1"]),
+                y: num(&b["y"]),
+                top: num(&b["topMm"]),
+                plate: false,
+            })
             .collect();
         belts.sort_by(|a, b| a.x0.total_cmp(&b.x0));
         let starts: Vec<f64> = belts.iter().map(|b| b.x0).collect();
@@ -182,7 +210,8 @@ impl Line {
                 joints: [l["joints"][0].as_str().unwrap_or_default().to_string(), l["joints"][1].as_str().unwrap_or_default().to_string()],
             })
             .collect();
-        let loads = slots.iter().map(|s| Load { phase: Phase::Parked, x: s.park[0], z: s.park[2], vx: 0.0, vz: 0.0, waited: 0.0, y: s.park[1] }).collect();
+        let loads =
+            slots.iter().map(|s| Load { phase: Phase::Parked, x: s.park[0], z: s.park[2], vx: 0.0, vz: 0.0, waited: 0.0, y: s.park[1] }).collect();
         let speed = num(&design["spec"]["speedMmS"]);
         Ok(Line {
             belts,
@@ -368,7 +397,10 @@ impl Line {
             let busy = self.loads.iter().any(|l| matches!(l.phase, Phase::Carried { .. }));
             for i in 0..self.loads.len() {
                 let len = self.slots[i].length;
-                let at_end = matches!(self.loads[i].phase, Phase::OnBelt) && self.belt_at(self.loads[i].x) == Some(0) && self.loads[i].x + len / 2.0 >= from_belt.x1 - 5.0 && self.loads[i].vx.abs() < 1.0;
+                let at_end = matches!(self.loads[i].phase, Phase::OnBelt)
+                    && self.belt_at(self.loads[i].x) == Some(0)
+                    && self.loads[i].x + len / 2.0 >= from_belt.x1 - 5.0
+                    && self.loads[i].vx.abs() < 1.0;
                 if at_end {
                     self.loads[i].waited += h;
                     if self.loads[i].waited >= s.pick_wait_s && !busy {
@@ -390,7 +422,12 @@ impl Line {
             .zip(&self.slots)
             .map(|(l, sl)| {
                 let active = !matches!(l.phase, Phase::Parked);
-                Pose { joints: sl.joints.clone(), x: if active { l.x - sl.park[0] } else { 0.0 }, z: if active { l.z - sl.park[2] } else { 0.0 }, active }
+                Pose {
+                    joints: sl.joints.clone(),
+                    x: if active { l.x - sl.park[0] } else { 0.0 },
+                    z: if active { l.z - sl.park[2] } else { 0.0 },
+                    active,
+                }
             })
             .collect();
         let occupied = self
@@ -398,7 +435,12 @@ impl Line {
             .iter()
             .map(|b| {
                 let pec = b.x1 - s.pec_mm;
-                self.loads.iter().zip(&self.slots).any(|(l, sl)| matches!(l.phase, Phase::OnBelt) && l.x - sl.length / 2.0 <= pec && l.x + sl.length / 2.0 >= pec && self.belt_at(l.x).is_some_and(|i| self.belts[i].id == b.id))
+                self.loads.iter().zip(&self.slots).any(|(l, sl)| {
+                    matches!(l.phase, Phase::OnBelt)
+                        && l.x - sl.length / 2.0 <= pec
+                        && l.x + sl.length / 2.0 >= pec
+                        && self.belt_at(l.x).is_some_and(|i| self.belts[i].id == b.id)
+                })
             })
             .collect();
         LineOut {

@@ -496,7 +496,11 @@ fn normal_matrix(m: &Mat) -> [[f64; 3]; 3] {
 }
 
 fn apply_normal(m: &[[f64; 3]; 3], n: Vec3) -> Vec3 {
-    Vec3::new(m[0][0] * n.x + m[0][1] * n.y + m[0][2] * n.z, m[1][0] * n.x + m[1][1] * n.y + m[1][2] * n.z, m[2][0] * n.x + m[2][1] * n.y + m[2][2] * n.z)
+    Vec3::new(
+        m[0][0] * n.x + m[0][1] * n.y + m[0][2] * n.z,
+        m[1][0] * n.x + m[1][1] * n.y + m[1][2] * n.z,
+        m[2][0] * n.x + m[2][1] * n.y + m[2][2] * n.z,
+    )
 }
 
 /// A unit vector, or +Z for a zero or non-finite one (the display puts it in its triangle's hemisphere).

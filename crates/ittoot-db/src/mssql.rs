@@ -1,4 +1,4 @@
-use crate::{page_sql, remote, require_listed, DbConfig, Engine, Grid, SqlSource, TableInfo};
+use crate::{DbConfig, Engine, Grid, SqlSource, TableInfo, page_sql, remote, require_listed};
 use ittoot_bridge::{Error, Result};
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel};
 use tokio::net::TcpStream;
@@ -37,9 +37,15 @@ impl Ms {
         let timeout = cfg.timeout;
         let client = rt
             .block_on(async {
-                let tcp = tokio::time::timeout(timeout, TcpStream::connect(c.get_addr())).await.map_err(|_| "no answer from the server".to_string())?.map_err(|e| e.to_string())?;
+                let tcp = tokio::time::timeout(timeout, TcpStream::connect(c.get_addr()))
+                    .await
+                    .map_err(|_| "no answer from the server".to_string())?
+                    .map_err(|e| e.to_string())?;
                 tcp.set_nodelay(true).map_err(|e| e.to_string())?;
-                tokio::time::timeout(timeout, Client::connect(c, tcp.compat_write())).await.map_err(|_| "sign-in timed out".to_string())?.map_err(|e| e.to_string())
+                tokio::time::timeout(timeout, Client::connect(c, tcp.compat_write()))
+                    .await
+                    .map_err(|_| "sign-in timed out".to_string())?
+                    .map_err(|e| e.to_string())
             })
             .map_err(|e| remote("SQL Server", e))?;
         Ok(Ms { rt, client, listed: Vec::new(), timeout })
@@ -50,7 +56,10 @@ impl Ms {
         let client = &mut self.client;
         self.rt
             .block_on(async {
-                let stream = tokio::time::timeout(timeout, client.simple_query(sql)).await.map_err(|_| "query timed out".to_string())?.map_err(|e| e.to_string())?;
+                let stream = tokio::time::timeout(timeout, client.simple_query(sql))
+                    .await
+                    .map_err(|_| "query timed out".to_string())?
+                    .map_err(|e| e.to_string())?;
                 let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
                 let columns: Vec<String> = rows.first().map(|r| r.columns().iter().map(|c| c.name().to_string()).collect()).unwrap_or_default();
                 let data = rows.iter().map(|r| r.cells().map(|(_, v)| show(v)).collect()).collect();
@@ -73,8 +82,17 @@ fn show(v: &ColumnData<'_>) -> String {
         ColumnData::Guid(Some(g)) => g.to_string(),
         ColumnData::Numeric(Some(n)) => n.to_string(),
         ColumnData::Binary(Some(b)) => format!("0x{}", b.iter().map(|x| format!("{x:02X}")).collect::<String>()),
-        ColumnData::Bit(None) | ColumnData::U8(None) | ColumnData::I16(None) | ColumnData::I32(None) | ColumnData::I64(None) | ColumnData::F32(None)
-        | ColumnData::F64(None) | ColumnData::String(None) | ColumnData::Guid(None) | ColumnData::Numeric(None) | ColumnData::Binary(None) => String::new(),
+        ColumnData::Bit(None)
+        | ColumnData::U8(None)
+        | ColumnData::I16(None)
+        | ColumnData::I32(None)
+        | ColumnData::I64(None)
+        | ColumnData::F32(None)
+        | ColumnData::F64(None)
+        | ColumnData::String(None)
+        | ColumnData::Guid(None)
+        | ColumnData::Numeric(None)
+        | ColumnData::Binary(None) => String::new(),
         other => format!("{other:?}"),
     }
 }
@@ -87,7 +105,18 @@ impl SqlSource for Ms {
 
     fn tables(&mut self) -> Result<Vec<TableInfo>> {
         let (_, rows) = self.rows("SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY 1, 2")?;
-        self.listed = rows.into_iter().filter_map(|mut r| if r.len() == 2 { let name = r.pop()?; let schema = r.pop()?; Some(TableInfo { schema, name }) } else { None }).collect();
+        self.listed = rows
+            .into_iter()
+            .filter_map(|mut r| {
+                if r.len() == 2 {
+                    let name = r.pop()?;
+                    let schema = r.pop()?;
+                    Some(TableInfo { schema, name })
+                } else {
+                    None
+                }
+            })
+            .collect();
         Ok(self.listed.clone())
     }
 

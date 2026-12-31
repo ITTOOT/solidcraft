@@ -3,7 +3,8 @@
 
 use crate::theme::*;
 use egui::{Align2, Color32, FontId, Id, Margin, RichText, Sense, Stroke, Ui};
-use ittoot_bridge::discover::{filter_suggestions, Suggestion};
+use ittoot_bridge::discover::{Suggestion, filter_suggestions};
+use solidcraft_ui_kit::{Container, Surface};
 
 /// The IT-TO-OT logo (orange), `height` points high. Decoded and scaled down once, then kept for the life of the window.
 pub fn logo(ui: &mut Ui, height: f32) {
@@ -26,13 +27,9 @@ pub fn logo(ui: &mut Ui, height: f32) {
 }
 
 pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.18))
-        .stroke(Stroke::new(1.0, color))
-        .inner_margin(Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color).size(12.0));
-        });
+    egui::Frame::new().fill(color.gamma_multiply(0.18)).stroke(Stroke::new(1.0, color)).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
+        ui.label(RichText::new(text).color(color).size(12.0));
+    });
 }
 
 pub fn heading(ui: &mut Ui, text: &str) {
@@ -76,7 +73,11 @@ pub fn search_box(ui: &mut Ui, id: Id, text: &mut String, items: &[Suggestion], 
             {
                 // a small down triangle, drawn: the interface font has no arrow glyph
                 let c = arrow.rect.center();
-                ui.painter().add(egui::Shape::convex_polygon(vec![egui::pos2(c.x - 5.0, c.y - 2.5), egui::pos2(c.x + 5.0, c.y - 2.5), egui::pos2(c.x, c.y + 3.5)], FG, Stroke::NONE));
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![egui::pos2(c.x - 5.0, c.y - 2.5), egui::pos2(c.x + 5.0, c.y - 2.5), egui::pos2(c.x, c.y + 3.5)],
+                    FG,
+                    Stroke::NONE,
+                ));
             }
             let full = te.rect.union(arrow.rect);
             (te, arrow, full)
@@ -102,28 +103,32 @@ pub fn search_box(ui: &mut Ui, id: Id, text: &mut String, items: &[Suggestion], 
             open = false;
         } else {
             let mut picked: Option<String> = None;
-            let area = egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(full.left_bottom()).show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).fill(BG2).stroke(Stroke::new(1.0, ACCENT)).show(ui, |ui| {
-                    ui.set_width(width.max(360.0));
-                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                        if shown.is_empty() {
-                            ui.label(RichText::new("Nothing to choose from yet. Run Auto-config or add a project.").color(DIM));
-                        }
-                        for s in shown.iter().take(300) {
-                            let r = ui.add(egui::Button::new("").frame(false).min_size(egui::vec2(ui.available_width(), 38.0)));
-                            let p = ui.painter();
-                            if r.hovered() {
-                                p.rect_filled(r.rect, 0.0, BG3);
+            let area = Container::new(ui.ctx(), Surface::Popup)
+                .area(id.with("list"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(full.left_bottom())
+                .show(ui.ctx(), |ui| {
+                    Container::popup_frame(ui.style()).fill(BG2).stroke(Stroke::new(1.0, ACCENT)).show(ui, |ui| {
+                        ui.set_width(width.max(360.0));
+                        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                            if shown.is_empty() {
+                                ui.label(RichText::new("Nothing to choose from yet. Run Auto-config or add a project.").color(DIM));
                             }
-                            p.text(r.rect.left_top() + egui::vec2(6.0, 3.0), Align2::LEFT_TOP, &s.detail, FontId::proportional(14.0), FG);
-                            p.text(r.rect.left_top() + egui::vec2(6.0, 21.0), Align2::LEFT_TOP, &s.value, FontId::proportional(11.0), DIM);
-                            if r.clicked() {
-                                picked = Some(s.value.clone());
+                            for s in shown.iter().take(300) {
+                                let r = ui.add(egui::Button::new("").frame(false).min_size(egui::vec2(ui.available_width(), 38.0)));
+                                let p = ui.painter();
+                                if r.hovered() {
+                                    p.rect_filled(r.rect, 0.0, BG3);
+                                }
+                                p.text(r.rect.left_top() + egui::vec2(6.0, 3.0), Align2::LEFT_TOP, &s.detail, FontId::proportional(14.0), FG);
+                                p.text(r.rect.left_top() + egui::vec2(6.0, 21.0), Align2::LEFT_TOP, &s.value, FontId::proportional(11.0), DIM);
+                                if r.clicked() {
+                                    picked = Some(s.value.clone());
+                                }
                             }
-                        }
+                        });
                     });
                 });
-            });
             if let Some(v) = picked {
                 *text = v;
                 changed = true;

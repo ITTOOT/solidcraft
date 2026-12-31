@@ -21,7 +21,7 @@ use ittoot_bridge::model::ModelPlan;
 use ittoot_bridge::physics::Physics;
 use ittoot_bridge::runner::{Inputs, Runner, WriteVal};
 use ittoot_opcua::{OpcUaConfig, OpcUaDriver};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -86,22 +86,27 @@ fn main() -> Result<(), String> {
     let write = args.iter().any(|a| a == "--write");
     let mut sc = match args.iter().position(|a| a == "--solidcraft").and_then(|i| args.get(i + 1)) {
         Some(port) => {
-            let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default())).map_err(|e| format!("no Solidcraft on port {port}: {e}"))?;
+            let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default()))
+                .map_err(|e| format!("no Solidcraft on port {port}: {e}"))?;
             Some(solidcraft_control::client::Connection::new(sc_app(), &format!("127.0.0.1:{port}"), Some(token.trim())))
         }
         None => None,
     };
-    let design: Json = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let design: Json =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     if let (Some(c), false) = (sc.as_mut(), args.iter().any(|a| a == "--no-build")) {
-        let script: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let script: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
         println!("building the model in Solidcraft: {} commands", script.len());
         for cmd in &script {
             c.ask("engine.execute", json!({"command": cmd["command"], "params": cmd["params"]})).map_err(|e| format!("{}: {e}", cmd["command"]))?;
         }
     }
     let mut driven: BTreeMap<String, f64> = BTreeMap::new();
-    let live_joints: Vec<String> = design["geometry"]["joints"].as_array().into_iter().flatten().filter_map(|j| j["name"].as_str().map(String::from)).collect();
-    let mut plc = OpcUaDriver::new(OpcUaConfig::new(url.clone(), std::env::temp_dir().join("ittoot-opcua-platinglive-pki"))).map_err(|e| e.to_string())?;
+    let live_joints: Vec<String> =
+        design["geometry"]["joints"].as_array().into_iter().flatten().filter_map(|j| j["name"].as_str().map(String::from)).collect();
+    let mut plc =
+        OpcUaDriver::new(OpcUaConfig::new(url.clone(), std::env::temp_dir().join("ittoot-opcua-platinglive-pki"))).map_err(|e| e.to_string())?;
     plc.connect().map_err(|e| e.to_string())?;
     println!("connected to {url}");
 
@@ -111,7 +116,12 @@ fn main() -> Result<(), String> {
     let records = records_from_values(TRANSPORT, &values);
     let cs = carriers(&records);
     let stations = station_points(&records);
-    println!("the PLC has {} transporters ({}) and {} stations", cs.len(), cs.iter().map(|c| format!("{} on axis rows {:?}", c.name, c.axes)).collect::<Vec<_>>().join("; "), stations.len());
+    println!(
+        "the PLC has {} transporters ({}) and {} stations",
+        cs.len(),
+        cs.iter().map(|c| format!("{} on axis rows {:?}", c.name, c.axes)).collect::<Vec<_>>().join("; "),
+        stations.len()
+    );
     let plan = from_design_carriers(&ModelPlan::default(), &design, Vec::new(), &stations, &cs)?;
     for n in &plan.notes {
         println!("  {n}");
@@ -121,10 +131,13 @@ fn main() -> Result<(), String> {
     let axes = [first.x.clone(), first.y.clone(), first.z.clone()];
     let handover = design["geometry"]["stationX"].as_array().and_then(|st| st.iter().position(|s| s["role"] == "handover")).map(|i| i as i64);
 
-    let links: Vec<String> = (0..cs.len()).flat_map(|i| ["firstStation", "lastStation", "jigOn", "busy"].map(|f| format!("Transport_Links_01.rows[{i}].{f}"))).collect();
+    let links: Vec<String> =
+        (0..cs.len()).flat_map(|i| ["firstStation", "lastStation", "jigOn", "busy"].map(|f| format!("Transport_Links_01.rows[{i}].{f}"))).collect();
     let jobs: Vec<String> = (0..8).flat_map(|j| ["state", "station", "transport", "target"].map(|f| format!("Jobs_01_Live.rows[{j}].{f}"))).collect();
-    let stand_keys: Vec<String> = handover.map(|h| vec![format!("Station_State_01.rows[{h}].occupied"), format!("Station_State_01.rows[{h}].jobRow")]).unwrap_or_default();
-    let pos_keys: Vec<(String, String)> = plan.joints.iter().map(|j| (j.name.clone(), format!("{LIVE}.axes[{}].drive.status.actualPosition", j.axis_index))).collect();
+    let stand_keys: Vec<String> =
+        handover.map(|h| vec![format!("Station_State_01.rows[{h}].occupied"), format!("Station_State_01.rows[{h}].jobRow")]).unwrap_or_default();
+    let pos_keys: Vec<(String, String)> =
+        plan.joints.iter().map(|j| (j.name.clone(), format!("{LIVE}.axes[{}].drive.status.actualPosition", j.axis_index))).collect();
 
     // the links as the PLC has them: each transporter must serve the hand-over station
     if let Ok(v) = plc.read(&links) {
@@ -243,12 +256,19 @@ fn main() -> Result<(), String> {
             }
         }
         if let Some(f) = csv.as_mut() {
-            let shown: Vec<String> = plan.joints.iter().map(|j| out.drives.iter().find(|(n, _)| *n == j.name).map(|(_, v)| format!("{v:.1}")).unwrap_or_default()).collect();
+            let shown: Vec<String> = plan
+                .joints
+                .iter()
+                .map(|j| out.drives.iter().find(|(n, _)| *n == j.name).map(|(_, v)| format!("{v:.1}")).unwrap_or_default())
+                .collect();
             let _ = writeln!(f, "{:.2},{}", start.elapsed().as_secs_f64(), shown.join(","));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    println!("travel of each joint over the run (model mm): {}", moved.iter().map(|(k, (a, b))| format!("{k} {a:.0}..{b:.0}")).collect::<Vec<_>>().join(", "));
+    println!(
+        "travel of each joint over the run (model mm): {}",
+        moved.iter().map(|(k, (a, b))| format!("{k} {a:.0}..{b:.0}")).collect::<Vec<_>>().join(", ")
+    );
     let check = |name: &str, ok: bool| println!("{} {name}", if ok { "PASS" } else { "FAIL" });
     check(&format!("the PLC's {} transporters each drive a transporter of the design", cs.len()), cs.len() >= 2 && hooks.len() >= cs.len());
     let xs: Vec<f64> = plan.joints.iter().filter(|j| j.letter == 'X').map(|j| moved.get(&j.name).map(|(a, b)| b - a).unwrap_or(0.0)).collect();

@@ -64,7 +64,8 @@ pub fn class_of_plc_type(ty: &str) -> Option<TypeClass> {
     let t = ty.trim().to_ascii_lowercase();
     match t.as_str() {
         "bool" | "di" | "do" => Some(TypeClass::Bool),
-        "byte" | "word" | "dword" | "lword" | "sint" | "usint" | "int" | "uint" | "dint" | "udint" | "lint" | "ulint" | "time" | "ltime" | "ai" | "ao" => Some(TypeClass::Integer),
+        "byte" | "word" | "dword" | "lword" | "sint" | "usint" | "int" | "uint" | "dint" | "udint" | "lint" | "ulint" | "time" | "ltime" | "ai"
+        | "ao" => Some(TypeClass::Integer),
         "real" | "lreal" => Some(TypeClass::Real),
         _ if t.starts_with("string") || t.starts_with("wstring") || t == "char" => Some(TypeClass::Text),
         _ => None,

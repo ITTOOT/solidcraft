@@ -8,7 +8,8 @@ license.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+# Native only: these drivers open sockets and need native crypto, so on wasm the crate is empty.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ittoot-bridge = { path = "../ittoot-bridge" }
 opcua = { package = "async-opcua", version = "0.19", default-features = false, features = ["client"] }
 tokio = { version = "1", features = ["rt", "time", "net"] }

@@ -122,11 +122,29 @@ impl Plant {
                 let h = num(&v["heightMm"]).max(1.0);
                 let cap = num(&v["volumeL"]).max(1.0);
                 let l0 = num(&v["level0Mm"]).clamp(0.0, h);
-                Vessel { tag: text(&v["tag"]), joint: text(&v["joint"]), height_mm: h, base_mm: num(&v["baseMm"]), level0_mm: l0, capacity_l: cap, volume_l: cap * l0 / h }
+                Vessel {
+                    tag: text(&v["tag"]),
+                    joint: text(&v["joint"]),
+                    height_mm: h,
+                    base_mm: num(&v["baseMm"]),
+                    level0_mm: l0,
+                    capacity_l: cap,
+                    volume_l: cap * l0 / h,
+                }
             })
             .collect();
-        let pumps = p["pumps"].as_array().map(|a| a.iter().map(|q| Pump { tag: text(&q["tag"]), flow_lpm: num(&q["flowLpm"]) }).collect()).unwrap_or_default();
-        let lines = p["lines"].as_array().map(|a| a.iter().map(|l| Pipe { from: text(&l["from"]), to: text(&l["to"]), valve: text(&l["valve"]), flow_lpm: num(&l["flowLpm"]) }).collect()).unwrap_or_default();
+        let pumps = p["pumps"]
+            .as_array()
+            .map(|a| a.iter().map(|q| Pump { tag: text(&q["tag"]), flow_lpm: num(&q["flowLpm"]) }).collect())
+            .unwrap_or_default();
+        let lines = p["lines"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|l| Pipe { from: text(&l["from"]), to: text(&l["to"]), valve: text(&l["valve"]), flow_lpm: num(&l["flowLpm"]) })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Plant { vessels, pumps, lines })
     }
 

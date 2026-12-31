@@ -3,12 +3,12 @@
 
 use ittoot_bridge::connection::LinkState;
 use ittoot_bridge::driver::{PlcDriver, Value};
-use ittoot_opcua::{node_id_for, OpcUaConfig, OpcUaDriver, SIEMENS_NAMESPACE_URI};
+use ittoot_opcua::{OpcUaConfig, OpcUaDriver, SIEMENS_NAMESPACE_URI, node_id_for};
 use opcua::crypto::SecurityPolicy;
 use opcua::server::address_space::VariableBuilder;
-use opcua::server::node_manager::memory::{simple_node_manager, SimpleNodeManager};
-use opcua::server::{ServerBuilder, ANONYMOUS_USER_TOKEN_ID};
 use opcua::server::diagnostics::NamespaceMetadata;
+use opcua::server::node_manager::memory::{SimpleNodeManager, simple_node_manager};
+use opcua::server::{ANONYMOUS_USER_TOKEN_ID, ServerBuilder};
 use opcua::types::{DataTypeId, MessageSecurityMode, ObjectId};
 
 #[test]
@@ -30,7 +30,10 @@ fn reads_and_writes_siemens_style_nodes() {
             .pki_dir(dir.join("server-pki"))
             .discovery_urls(vec![format!("opc.tcp://127.0.0.1:{port}")])
             .add_endpoint("none", ("/", SecurityPolicy::None, MessageSecurityMode::None, &[ANONYMOUS_USER_TOKEN_ID] as &[&str]))
-            .with_node_manager(simple_node_manager(NamespaceMetadata { namespace_uri: SIEMENS_NAMESPACE_URI.to_owned(), ..Default::default() }, "plc"))
+            .with_node_manager(simple_node_manager(
+                NamespaceMetadata { namespace_uri: SIEMENS_NAMESPACE_URI.to_owned(), ..Default::default() },
+                "plc",
+            ))
             .build()
             .unwrap();
         let nm = handle.node_managers().get_of_type::<SimpleNodeManager>().unwrap();
@@ -39,12 +42,7 @@ fn reads_and_writes_siemens_style_nodes() {
             let mut space = nm.address_space().write();
             let mut add = |key: &str, v: opcua::types::Variant, ty: DataTypeId| {
                 let id = node_id_for(key, ns);
-                VariableBuilder::new(&id, key, key)
-                    .data_type(ty)
-                    .value(v)
-                    .writable()
-                    .organized_by(ObjectId::ObjectsFolder)
-                    .insert(&mut *space);
+                VariableBuilder::new(&id, key, key).data_type(ty).value(v).writable().organized_by(ObjectId::ObjectsFolder).insert(&mut *space);
             };
             add("Limits_01.rows[0].triggerPosition", 20.0f32.into(), DataTypeId::Float);
             add("Limits_01.rows[0].enabled", true.into(), DataTypeId::Boolean);
@@ -61,7 +59,8 @@ fn reads_and_writes_siemens_style_nodes() {
     d.connect().expect("connect");
     assert_eq!(d.state(), LinkState::Connected);
 
-    let keys: Vec<String> = ["Limits_01.rows[0].triggerPosition", "Limits_01.rows[0].enabled", "Axis_Live.count", "Axis_Live.missing"].map(String::from).to_vec();
+    let keys: Vec<String> =
+        ["Limits_01.rows[0].triggerPosition", "Limits_01.rows[0].enabled", "Axis_Live.count", "Axis_Live.missing"].map(String::from).to_vec();
     let got = d.read(&keys).expect("read");
     assert_eq!(got, [Some(Value::Real(20.0)), Some(Value::Bool(true)), Some(Value::Int(7)), None]);
 

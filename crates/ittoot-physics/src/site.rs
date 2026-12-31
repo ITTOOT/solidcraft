@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod process;
-pub use process::{Action, AnalogData, FaultData, FaultKind, ModelPart, ProcessData, ProcessState, Props, Scenario, Scenarios, Tag, TagRow, TagState, TagStats, TagsData};
+pub use process::{
+    Action, AnalogData, FaultData, FaultKind, ModelPart, ProcessData, ProcessState, Props, Scenario, Scenarios, Tag, TagRow, TagState, TagStats,
+    TagsData,
+};
 
 /// A PLC value: which PLC, the row's tag, its path in that PLC.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -430,7 +433,9 @@ impl Site {
             let open = match &l.hand {
                 Some(h) => self.hand_open.contains(h),
                 None => {
-                    l.valves.iter().all(|k| self.valve_open(k, plc)) && l.pumps.iter().all(|k| self.pump_running(k, plc)) && !(l.valves.is_empty() && l.pumps.is_empty())
+                    l.valves.iter().all(|k| self.valve_open(k, plc))
+                        && l.pumps.iter().all(|k| self.pump_running(k, plc))
+                        && !(l.valves.is_empty() && l.pumps.is_empty())
                 }
             };
             if !open {
@@ -528,7 +533,8 @@ impl Site {
             self.step_tanker(&tk, call, dt, &mut out);
             out.tanker = Some(self.tanker_pose(&tk));
             let at_bay = matches!(self.tanker.state, TankerState::Connecting | TankerState::Pumping | TankerState::Disconnecting);
-            let hose = matches!(self.tanker.state, TankerState::Pumping) || (self.tanker.state == TankerState::Disconnecting && self.tanker.timer_s < tk.hose_s);
+            let hose = matches!(self.tanker.state, TankerState::Pumping)
+                || (self.tanker.state == TankerState::Disconnecting && self.tanker.timer_s < tk.hose_s);
             out.bits.push((tk.bits.at_bay.plc.clone(), tk.bits.at_bay.index, at_bay));
             out.bits.push((tk.bits.hose_on.plc.clone(), tk.bits.hose_on.index, hose));
             out.bits.push((tk.bits.pumping.plc.clone(), tk.bits.pumping.index, self.tanker.state == TankerState::Pumping));

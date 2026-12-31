@@ -8,8 +8,8 @@
 //! assumed, named below, and the plan says so.
 
 use crate::driver::Value;
-use crate::infer::{words, Inference, StationPoint};
-use serde_json::{json, Value as Json};
+use crate::infer::{Inference, StationPoint, words};
+use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 
 /// Sections nothing in the PLC data gives; assumed, in mm.
@@ -139,7 +139,10 @@ pub fn plan(inf: &Inference, stations: &[StationPoint], roles: &[(String, Vec<ch
     let len = |i: i64| inf.get(&format!("axis{i}.length")).map(|v| v.value).filter(|v| *v > 0.0);
     let (lx, ly) = (len(0)?, len(1)?);
     let lz = len(2);
-    let mut notes = vec![format!("Gantry-and-hoist template. Axis 0 is X ({lx:.0} mm), axis 1 is Y ({ly:.0} mm){}.", lz.map(|z| format!(", axis 2 is Z down ({z:.0} mm)")).unwrap_or_default())];
+    let mut notes = vec![format!(
+        "Gantry-and-hoist template. Axis 0 is X ({lx:.0} mm), axis 1 is Y ({ly:.0} mm){}.",
+        lz.map(|z| format!(", axis 2 is Z down ({z:.0} mm)")).unwrap_or_default()
+    )];
     notes.push(format!("Assumed (nothing in the code or documents says): girder {GIRDER_WIDTH}x{GIRDER_DEPTH} mm, bridge {BRIDGE_WIDTH}x{BRIDGE_DEPTH} mm, trolley {:?} mm, hook {:?} mm.", TROLLEY_SIZE, HOOK_SIZE));
 
     let lz_v = lz.unwrap_or(0.0);
@@ -150,12 +153,17 @@ pub fn plan(inf: &Inference, stations: &[StationPoint], roles: &[(String, Vec<ch
     };
     let (bridge, trolley, hook) = (name_of('X', "bridge", "Bridge"), name_of('Y', "trolley", "Trolley"), name_of('Z', "hook", "Hook"));
 
-    let girder = |n: &str, y: f64| Body { name: n.into(), corner: [-GIRDER_OVERRUN, y, h], size: [lx + 2.0 * GIRDER_OVERRUN, GIRDER_WIDTH, GIRDER_DEPTH] };
+    let girder =
+        |n: &str, y: f64| Body { name: n.into(), corner: [-GIRDER_OVERRUN, y, h], size: [lx + 2.0 * GIRDER_OVERRUN, GIRDER_WIDTH, GIRDER_DEPTH] };
     let mut parts = vec![
         Part { name: "Rail".into(), bodies: vec![girder("Rail south", -GIRDER_WIDTH), girder("Rail north", ly)], grounded: true },
         Part {
             name: bridge.clone(),
-            bodies: vec![Body { name: format!("{bridge} beam"), corner: [-BRIDGE_WIDTH / 2.0, -GIRDER_WIDTH, h - BRIDGE_DEPTH], size: [BRIDGE_WIDTH, ly + 2.0 * GIRDER_WIDTH, BRIDGE_DEPTH] }],
+            bodies: vec![Body {
+                name: format!("{bridge} beam"),
+                corner: [-BRIDGE_WIDTH / 2.0, -GIRDER_WIDTH, h - BRIDGE_DEPTH],
+                size: [BRIDGE_WIDTH, ly + 2.0 * GIRDER_WIDTH, BRIDGE_DEPTH],
+            }],
             grounded: false,
         },
         Part {
@@ -170,16 +178,53 @@ pub fn plan(inf: &Inference, stations: &[StationPoint], roles: &[(String, Vec<ch
     ];
     let trolley_bottom = h - BRIDGE_DEPTH - TROLLEY_SIZE[2];
     let mut joints = vec![
-        JointPlan { name: name_of('X', "X", "Axis X"), letter: 'X', axis_index: 0, a: "Rail".into(), b: bridge.clone(), origin: [0.0, 0.0, h], axis: [1.0, 0.0, 0.0], limits: (0.0, lx), drive_limits: (0.0, lx), map: Vec::new() },
-        JointPlan { name: name_of('Y', "Y", "Axis Y"), letter: 'Y', axis_index: 1, a: bridge, b: trolley.clone(), origin: [0.0, 0.0, h - BRIDGE_DEPTH], axis: [0.0, 1.0, 0.0], limits: (0.0, ly), drive_limits: (0.0, ly), map: Vec::new() },
+        JointPlan {
+            name: name_of('X', "X", "Axis X"),
+            letter: 'X',
+            axis_index: 0,
+            a: "Rail".into(),
+            b: bridge.clone(),
+            origin: [0.0, 0.0, h],
+            axis: [1.0, 0.0, 0.0],
+            limits: (0.0, lx),
+            drive_limits: (0.0, lx),
+            map: Vec::new(),
+        },
+        JointPlan {
+            name: name_of('Y', "Y", "Axis Y"),
+            letter: 'Y',
+            axis_index: 1,
+            a: bridge,
+            b: trolley.clone(),
+            origin: [0.0, 0.0, h - BRIDGE_DEPTH],
+            axis: [0.0, 1.0, 0.0],
+            limits: (0.0, ly),
+            drive_limits: (0.0, ly),
+            map: Vec::new(),
+        },
     ];
     if let Some(lz) = lz {
         parts.push(Part {
             name: hook.clone(),
-            bodies: vec![Body { name: format!("{hook} body"), corner: [-HOOK_SIZE[0] / 2.0, -HOOK_SIZE[1] / 2.0, trolley_bottom - HOOK_SIZE[2]], size: HOOK_SIZE }],
+            bodies: vec![Body {
+                name: format!("{hook} body"),
+                corner: [-HOOK_SIZE[0] / 2.0, -HOOK_SIZE[1] / 2.0, trolley_bottom - HOOK_SIZE[2]],
+                size: HOOK_SIZE,
+            }],
             grounded: false,
         });
-        joints.push(JointPlan { name: name_of('Z', "Z", "Axis Z"), letter: 'Z', axis_index: 2, a: trolley, b: hook, origin: [0.0, 0.0, trolley_bottom], axis: [0.0, 0.0, -1.0], limits: (0.0, lz), drive_limits: (0.0, lz), map: Vec::new() });
+        joints.push(JointPlan {
+            name: name_of('Z', "Z", "Axis Z"),
+            letter: 'Z',
+            axis_index: 2,
+            a: trolley,
+            b: hook,
+            origin: [0.0, 0.0, trolley_bottom],
+            axis: [0.0, 0.0, -1.0],
+            limits: (0.0, lz),
+            drive_limits: (0.0, lz),
+            map: Vec::new(),
+        });
     } else {
         notes.push("No Z length could be worked out, so there is no hook.".into());
     }
@@ -187,14 +232,31 @@ pub fn plan(inf: &Inference, stations: &[StationPoint], roles: &[(String, Vec<ch
     for (n, s) in stations.iter().enumerate() {
         let Some(y) = s.y else { continue };
         let w = s.width.unwrap_or(STATION_DEFAULT_WIDTH);
-        let name = if stations.iter().filter(|o| o.name == s.name).count() == 1 && !s.name.trim().is_empty() { s.name.clone() } else { format!("Station {}", n + 1) };
-        parts.push(Part { name: name.clone(), bodies: vec![Body { name: format!("{name} pad"), corner: [s.x - w / 2.0, y - w / 2.0, 0.0], size: [w, w, STATION_HEIGHT] }], grounded: true });
+        let name = if stations.iter().filter(|o| o.name == s.name).count() == 1 && !s.name.trim().is_empty() {
+            s.name.clone()
+        } else {
+            format!("Station {}", n + 1)
+        };
+        parts.push(Part {
+            name: name.clone(),
+            bodies: vec![Body { name: format!("{name} pad"), corner: [s.x - w / 2.0, y - w / 2.0, 0.0], size: [w, w, STATION_HEIGHT] }],
+            grounded: true,
+        });
         placed += 1;
     }
     if placed > 0 {
         notes.push(format!("{placed} stations placed on the floor from the station table."));
     }
-    Some(ModelPlan { origin: [-GIRDER_OVERRUN, -GIRDER_WIDTH, 0.0], raw: None, parts, joints, notes, envelope: [lx + 2.0 * GIRDER_OVERRUN, ly + 2.0 * GIRDER_WIDTH, h + GIRDER_DEPTH], devices: Vec::new(), meshes: Vec::new() })
+    Some(ModelPlan {
+        origin: [-GIRDER_OVERRUN, -GIRDER_WIDTH, 0.0],
+        raw: None,
+        parts,
+        joints,
+        notes,
+        envelope: [lx + 2.0 * GIRDER_OVERRUN, ly + 2.0 * GIRDER_WIDTH, h + GIRDER_DEPTH],
+        devices: Vec::new(),
+        meshes: Vec::new(),
+    })
 }
 
 impl ModelPlan {
@@ -203,9 +265,11 @@ impl ModelPlan {
         if let Some(raw) = &self.raw {
             // the design's own script, then the bodies of the devices (motors, sensors, peripherals) the design does not draw, each in its component
             let mut c = raw.clone();
-            let own: Vec<String> = raw.iter().filter(|x| x["command"] == "component.create").filter_map(|x| x["params"]["name"].as_str().map(str::to_string)).collect();
+            let own: Vec<String> =
+                raw.iter().filter(|x| x["command"] == "component.create").filter_map(|x| x["params"]["name"].as_str().map(str::to_string)).collect();
             for p in &self.parts {
-                let bodies: Vec<&Body> = p.bodies.iter().filter(|b| self.devices.iter().any(|d| d.body == b.name) && !self.device_marker_left_out(&b.name)).collect();
+                let bodies: Vec<&Body> =
+                    p.bodies.iter().filter(|b| self.devices.iter().any(|d| d.body == b.name) && !self.device_marker_left_out(&b.name)).collect();
                 if bodies.is_empty() {
                     continue;
                 }
@@ -353,7 +417,7 @@ pub fn free_drive_commands(bindings: &[crate::job::FreeBinding], values: &HashMa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infer::{infer, Record};
+    use crate::infer::{Record, infer};
 
     fn rec(array: &str, index: usize, f: &[(&str, &str)]) -> Record {
         Record { db: "D".into(), array: array.into(), index, fields: f.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
@@ -363,10 +427,18 @@ mod tests {
         let mut recs = Vec::new();
         for (axis, hi) in [(0, 11900.0), (1, 5900.0), (2, 2900.0)] {
             for (i, (n, p)) in [("LIM_LOW_LOW", 20.0), ("LIM_HIGH_HIGH", hi + 80.0)].into_iter().enumerate() {
-                recs.push(rec("rows", axis * 2 + i, &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())]));
+                recs.push(rec(
+                    "rows",
+                    axis * 2 + i,
+                    &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())],
+                ));
             }
         }
-        recs.push(rec("stations", 0, &[("name", "'Station 1'"), ("x", "2000.0"), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")]));
+        recs.push(rec(
+            "stations",
+            0,
+            &[("name", "'Station 1'"), ("x", "2000.0"), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")],
+        ));
         let stations = crate::infer::station_points(&recs);
         (infer(&recs, &BTreeMap::new()), stations)
     }

@@ -1258,7 +1258,7 @@ impl Site {
         let own: Vec<&ModelPart> =
             t.model.iter().filter(|p| !p.display.is_empty() && !out.iter().any(|x| x.id == p.tag) && p.at.len() >= 3).collect();
         for p in own {
-            let Some(row) = self.data.analog.iter().find(|a| a.slot.tag == p.tag).and_then(|a| analog_row(a)) else { continue };
+            let Some(row) = self.data.analog.iter().find(|a| a.slot.tag == p.tag).and_then(analog_row) else { continue };
             let text = format!("{}  {}", p.tag, row.value);
             out.push(Tag {
                 id: p.tag.clone(),

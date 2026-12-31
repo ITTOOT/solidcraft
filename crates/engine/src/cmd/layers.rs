@@ -198,9 +198,14 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
     apply(s, &layers, &groups, &State::default(), &layers.state);
     let missing: BTreeSet<String> =
         layers.layers.iter().filter(|l| groups.missing(l)).map(|l| l.group.clone().unwrap_or_else(|| l.name.clone())).collect();
-    let distinct: BTreeSet<(bool, &str)> =
-        layers.layers.iter().map(|l| l.group.as_deref().map_or((false, l.name.as_str()), |g| (true, g))).collect();
-    let defined = LayersDefined { ok: true, layers: layers.layers.len(), groups: distinct.len(), missing: missing.into_iter().collect(), param_warnings: Vec::new() };
+    let distinct: BTreeSet<(bool, &str)> = layers.layers.iter().map(|l| l.group.as_deref().map_or((false, l.name.as_str()), |g| (true, g))).collect();
+    let defined = LayersDefined {
+        ok: true,
+        layers: layers.layers.len(),
+        groups: distinct.len(),
+        missing: missing.into_iter().collect(),
+        param_warnings: Vec::new(),
+    };
     if s.doc.layers != layers {
         s.doc_mut().layers = layers;
     }

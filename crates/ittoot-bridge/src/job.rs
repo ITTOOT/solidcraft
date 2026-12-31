@@ -16,7 +16,13 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_ROOT: &str = r"C:\WORK\Development\ITTOOT\Projects\3D Modelling";
 
 /// The kinds of project the app and the design agent know, as (title, design agent application).
-pub const PROJECT_TYPES: &[(&str, &str)] = &[("Plating Line", "plating_line"), ("Conveyor Line", "conveyor_line"), ("Chemical Plant", "process"), ("Robot Cell", "robot_cell"), ("DC Tool Station", "tool_station")];
+pub const PROJECT_TYPES: &[(&str, &str)] = &[
+    ("Plating Line", "plating_line"),
+    ("Conveyor Line", "conveyor_line"),
+    ("Chemical Plant", "process"),
+    ("Robot Cell", "robot_cell"),
+    ("DC Tool Station", "tool_station"),
+];
 
 fn default_type() -> String {
     PROJECT_TYPES[0].0.to_string()
@@ -251,11 +257,24 @@ mod tests {
         let m = ModelProject { name: "Rail 1".into(), kind: ModelKind::Design, design_dir: "x".into(), ..Default::default() };
         let p = save_model(&j, &m).unwrap();
         assert!(p.ends_with("J-9/Models/Rail 1/model.json") || p.ends_with("J-9\\Models\\Rail 1\\model.json"), "{}", p.display());
-        save_model(&j, &ModelProject { name: "Free".into(), kind: ModelKind::Scratch, free: vec![FreeBinding { joint: "A".into(), key: "k".into(), scale: 2.0, offset: 1.0 }], ..Default::default() }).unwrap();
+        save_model(
+            &j,
+            &ModelProject {
+                name: "Free".into(),
+                kind: ModelKind::Scratch,
+                free: vec![FreeBinding { joint: "A".into(), key: "k".into(), scale: 2.0, offset: 1.0 }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let back = list_models(&j);
         assert_eq!(back.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Free", "Rail 1"]);
         assert_eq!(back[0].free[0].scale, 2.0);
-        let two = ModelProject { name: "Two".into(), plcs: vec![PlcLink { project: "a.ap18".into(), connection: "c1".into() }, PlcLink { project: "b.ap18".into(), connection: "c2".into() }], ..Default::default() };
+        let two = ModelProject {
+            name: "Two".into(),
+            plcs: vec![PlcLink { project: "a.ap18".into(), connection: "c1".into() }, PlcLink { project: "b.ap18".into(), connection: "c2".into() }],
+            ..Default::default()
+        };
         save_model(&j, &two).unwrap();
         assert_eq!(list_models(&j).iter().find(|m| m.name == "Two").unwrap().plcs.len(), 2, "a model remembers all its PLCs");
         assert_eq!(deployment_dir(&j, "Rail 1").unwrap(), dir.join("J-9").join("Models").join("Rail 1").join("deployment"));

@@ -1,13 +1,13 @@
 //! The Design page: a prompt that goes to the design agent (any AI the agent is connected to), designs built from the
 //! brief, the drawings and the IO list, and the result (report, drawings, Solidcraft model) back in the bridge.
 
+use crate::App;
 use crate::designwork::{self, DEFAULT_URL};
 use crate::theme::*;
 use crate::widgets::*;
 use crate::work::{self, Job};
-use crate::App;
 use egui::{RichText, Ui};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Artifact {
     pub project: String,
@@ -112,19 +112,50 @@ impl App {
         for (slot, label) in [(0u8, "chat"), (1u8, "design")] {
             let job = if slot == 0 { self.design.chat_job.as_ref() } else { self.design.design_job.as_ref() };
             if let Some(r) = job.and_then(Job::poll) {
-                if slot == 0 { self.design.chat_job = None } else { self.design.design_job = None }
+                if slot == 0 {
+                    self.design.chat_job = None
+                } else {
+                    self.design.design_job = None
+                }
                 match r {
                     Ok(v) => {
                         let reply = v["reply"].as_str().map(str::to_string).unwrap_or_else(|| {
                             let s = &v["summary"];
-                            format!("Designed {} stations with {} sensors and {} valves. {} assumptions are listed in the report.", s["stations"], s["sensors"], s["valves"], s["assumptions"].as_array().map_or(0, Vec::len))
+                            format!(
+                                "Designed {} stations with {} sensors and {} valves. {} assumptions are listed in the report.",
+                                s["stations"],
+                                s["sensors"],
+                                s["valves"],
+                                s["assumptions"].as_array().map_or(0, Vec::len)
+                            )
                         });
                         self.design.conversation.push((false, reply));
-                        self.design.steps = v["steps"].as_array().map(|a| a.iter().map(|s| format!("{}: {}", s["tool"].as_str().unwrap_or("?"), if s["ok"].as_bool().unwrap_or(false) { "ok".to_string() } else { s["summary"].as_str().unwrap_or("failed").to_string() })).collect()).unwrap_or_default();
+                        self.design.steps = v["steps"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .map(|s| {
+                                        format!(
+                                            "{}: {}",
+                                            s["tool"].as_str().unwrap_or("?"),
+                                            if s["ok"].as_bool().unwrap_or(false) {
+                                                "ok".to_string()
+                                            } else {
+                                                s["summary"].as_str().unwrap_or("failed").to_string()
+                                            }
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         let arts = if slot == 0 {
                             artifacts_from(&v, &url)
                         } else {
-                            vec![Artifact { project: v["project"].as_str().unwrap_or("").into(), report_url: format!("{}/projects/{}/report.html", url.trim_end_matches('/'), v["project"].as_str().unwrap_or("")), script_path: format!("{}\\model-script.json", v["folder"].as_str().unwrap_or("")) }]
+                            vec![Artifact {
+                                project: v["project"].as_str().unwrap_or("").into(),
+                                report_url: format!("{}/projects/{}/report.html", url.trim_end_matches('/'), v["project"].as_str().unwrap_or("")),
+                                script_path: format!("{}\\model-script.json", v["folder"].as_str().unwrap_or("")),
+                            }]
                         };
                         if !arts.is_empty() {
                             self.design.artifacts = arts;
@@ -163,9 +194,20 @@ impl App {
                         match h["provider"].as_object() {
                             Some(p) => {
                                 let has = p.get("hasKey").and_then(Value::as_bool).unwrap_or(false);
-                                chip(ui, &format!("{} · {}", p.get("label").and_then(Value::as_str).unwrap_or("model"), p.get("model").and_then(Value::as_str).unwrap_or("")), if has { OK } else { WARN });
+                                chip(
+                                    ui,
+                                    &format!(
+                                        "{} · {}",
+                                        p.get("label").and_then(Value::as_str).unwrap_or("model"),
+                                        p.get("model").and_then(Value::as_str).unwrap_or("")
+                                    ),
+                                    if has { OK } else { WARN },
+                                );
                                 if !has {
-                                    ui.add_sized([220.0, 24.0], egui::TextEdit::singleline(&mut self.design.key_entry).password(true).hint_text("API key for this model"));
+                                    ui.add_sized(
+                                        [220.0, 24.0],
+                                        egui::TextEdit::singleline(&mut self.design.key_entry).password(true).hint_text("API key for this model"),
+                                    );
                                     if ui.button("Save key").clicked() && !self.design.key_entry.trim().is_empty() {
                                         save_key = Some(p.get("name").and_then(Value::as_str).unwrap_or("claude").to_string());
                                     }
@@ -179,7 +221,11 @@ impl App {
                 }
             });
             if let Some(Err(e)) = &self.design.health {
-                ui.label(RichText::new(format!("{e}. Start it with: node server.mjs in AI Office\\design-agent (or scripts\\start-bridge.ps1 -Design).")).color(DIM).size(12.0));
+                ui.label(
+                    RichText::new(format!("{e}. Start it with: node server.mjs in AI Office\\design-agent (or scripts\\start-bridge.ps1 -Design)."))
+                        .color(DIM)
+                        .size(12.0),
+                );
             }
             ui.label(RichText::new("The model is the agent's choice (Claude, OpenRouter or any OpenAI-compatible endpoint, set on the agent's own page). The key stays with the agent.").color(DIM).size(12.0));
         });
@@ -223,7 +269,16 @@ impl App {
                     ui.label(RichText::new("working: the agent is reading, calculating and drawing...").color(WARN));
                 }
             });
-            ui.label(RichText::new(format!("The agent is told: {} IO channels, {} document(s), {} project(s).", self.io.points.len(), self.intake.docs.len(), self.settings.projects.len())).color(DIM).size(12.0));
+            ui.label(
+                RichText::new(format!(
+                    "The agent is told: {} IO channels, {} document(s), {} project(s).",
+                    self.io.points.len(),
+                    self.intake.docs.len(),
+                    self.settings.projects.len()
+                ))
+                .color(DIM)
+                .size(12.0),
+            );
         });
         let project: String = self.design.project.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
         if send {
@@ -232,7 +287,9 @@ impl App {
             let mut ctx = self.design_context();
             ctx["project_name_to_use"] = json!(project);
             let u = url.clone();
-            self.design.chat_job = Some(Job::spawn(move || designwork::post(&u, "/api/chat", &json!({"prompt": prompt, "conversation": "bridge", "context": ctx}), true)));
+            self.design.chat_job = Some(Job::spawn(move || {
+                designwork::post(&u, "/api/chat", &json!({"prompt": prompt, "conversation": "bridge", "context": ctx}), true)
+            }));
         }
         if direct {
             let ctx = self.design_context();
@@ -243,7 +300,14 @@ impl App {
             let (title, app) = (self.settings.job.title(), self.settings.job.application().to_string());
             let standard = self.settings.model_standard.name();
             self.design.conversation.push((true, format!("(design from the IO list: {} channels)", self.io.points.len())));
-            self.design.design_job = Some(Job::spawn(move || designwork::post(&u, "/api/design/from-io", &json!({"project": project, "points_file": points, "detail": detail, "output_dir": out, "model_standard": standard, "spec": {"name": title, "application": app}}), false)));
+            self.design.design_job = Some(Job::spawn(move || {
+                designwork::post(
+                    &u,
+                    "/api/design/from-io",
+                    &json!({"project": project, "points_file": points, "detail": detail, "output_dir": out, "model_standard": standard, "spec": {"name": title, "application": app}}),
+                    false,
+                )
+            }));
         }
 
         // the conversation and what the agent did
@@ -258,7 +322,11 @@ impl App {
                         if accent_button(ui, "Open the report").clicked() {
                             open_url = Some(a.report_url.clone());
                         }
-                        if ui.button("Build it in Solidcraft").on_hover_text("Pushes the design's model to the Solidcraft the Model page started (Start Solidcraft there first)").clicked() {
+                        if ui
+                            .button("Build it in Solidcraft")
+                            .on_hover_text("Pushes the design's model to the Solidcraft the Model page started (Start Solidcraft there first)")
+                            .clicked()
+                        {
                             build_script = Some(a.script_path.clone());
                         }
                         ui.label(RichText::new(&a.script_path).color(DIM).size(11.0));
@@ -271,7 +339,10 @@ impl App {
             }
             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).stick_to_bottom(true).show(ui, |ui| {
                 if self.design.conversation.is_empty() {
-                    ui.label(RichText::new("Nothing yet. Send a prompt, or press the IO-list button after reading the drawings on the IO Builder page.").color(DIM));
+                    ui.label(
+                        RichText::new("Nothing yet. Send a prompt, or press the IO-list button after reading the drawings on the IO Builder page.")
+                            .color(DIM),
+                    );
                 }
                 for (you, text) in &self.design.conversation {
                     ui.label(RichText::new(if *you { "You" } else { "Design agent" }).color(if *you { ACCENT } else { INFO }).strong());

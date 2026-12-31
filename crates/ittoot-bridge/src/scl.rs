@@ -11,7 +11,11 @@ pub enum TypeRef {
     /// `Bool`, `Int`, `Real`, `String[24]`, `Time` ...
     Simple(String),
     /// `Array[lo..hi] of elem`
-    Array { lo: i64, hi: i64, elem: Box<TypeRef> },
+    Array {
+        lo: i64,
+        hi: i64,
+        elem: Box<TypeRef>,
+    },
     Struct(Vec<Member>),
     /// A user data type, `"limitConfig"`.
     Udt(String),
@@ -402,7 +406,16 @@ pub fn flatten(members: &[Member], udts: &HashMap<String, Vec<Member>>, limit: u
 
 const MAX_DEPTH: usize = 16;
 
-fn walk(path: &str, ty: &TypeRef, comment: &str, udts: &HashMap<String, Vec<Member>>, limit: usize, depth: usize, out: &mut Vec<Leaf>, truncated: &mut bool) {
+fn walk(
+    path: &str,
+    ty: &TypeRef,
+    comment: &str,
+    udts: &HashMap<String, Vec<Member>>,
+    limit: usize,
+    depth: usize,
+    out: &mut Vec<Leaf>,
+    truncated: &mut bool,
+) {
     if *truncated {
         return;
     }
@@ -489,7 +502,18 @@ END_TYPE
         let paths: Vec<&str> = leaves.iter().map(|l| l.path.as_str()).collect();
         assert_eq!(
             paths,
-            ["rows[0].enabled", "rows[0].axis", "rows[0].filter", "rows[1].enabled", "rows[1].axis", "rows[1].filter", "mode", "box.a", "box.names[0]", "box.names[1]"]
+            [
+                "rows[0].enabled",
+                "rows[0].axis",
+                "rows[0].filter",
+                "rows[1].enabled",
+                "rows[1].axis",
+                "rows[1].filter",
+                "mode",
+                "box.a",
+                "box.names[0]",
+                "box.names[1]"
+            ]
         );
         assert_eq!(leaves[0].comment, "armed");
         assert_eq!(leaves[2].ty, "Time");

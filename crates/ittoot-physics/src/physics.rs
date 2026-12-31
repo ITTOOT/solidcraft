@@ -170,67 +170,455 @@ pub struct Field {
     pub help: &'static str,
 }
 
-const fn fld(key: &'static str, group: &'static str, label: &'static str, unit: &'static str, min: f64, max: f64, step: f64, help: &'static str) -> Field {
+const fn fld(
+    key: &'static str,
+    group: &'static str,
+    label: &'static str,
+    unit: &'static str,
+    min: f64,
+    max: f64,
+    step: f64,
+    help: &'static str,
+) -> Field {
     Field { key, group, label, unit, min, max, step, help }
 }
 
-pub const GROUPS: &[&str] = &["Gravity and atmosphere", "Liquid", "The load", "Sway", "Solids and collisions", "Tanks rock", "Flow and pressure", "Cartons on belts", "Process plant"];
+pub const GROUPS: &[&str] = &[
+    "Gravity and atmosphere",
+    "Liquid",
+    "The load",
+    "Sway",
+    "Solids and collisions",
+    "Tanks rock",
+    "Flow and pressure",
+    "Cartons on belts",
+    "Process plant",
+];
 
 pub const FIELDS: &[Field] = &[
-    fld("gravity", "Gravity and atmosphere", "Gravity", "m/s2", 0.0, 30.0, 0.01, "The pull on everything: 9.81 on Earth, 1.62 on the Moon, 0 for none. It sets the swing speed and the weight of the load."),
-    fld("air_pressure_kpa", "Gravity and atmosphere", "Air pressure", "kPa", 10.0, 200.0, 0.1, "With the temperature this gives the air density, so the drag on the load."),
-    fld("air_temp_c", "Gravity and atmosphere", "Air temperature", "C", -40.0, 90.0, 0.5, "Warm air is thinner: less drag. A plating hall is often 25 to 35 C."),
-    fld("wind_x", "Gravity and atmosphere", "Air flow along the line", "m/s", -20.0, 20.0, 0.1, "A steady draught along the rail (extraction, a door). It pushes a swinging load."),
+    fld(
+        "gravity",
+        "Gravity and atmosphere",
+        "Gravity",
+        "m/s2",
+        0.0,
+        30.0,
+        0.01,
+        "The pull on everything: 9.81 on Earth, 1.62 on the Moon, 0 for none. It sets the swing speed and the weight of the load.",
+    ),
+    fld(
+        "air_pressure_kpa",
+        "Gravity and atmosphere",
+        "Air pressure",
+        "kPa",
+        10.0,
+        200.0,
+        0.1,
+        "With the temperature this gives the air density, so the drag on the load.",
+    ),
+    fld(
+        "air_temp_c",
+        "Gravity and atmosphere",
+        "Air temperature",
+        "C",
+        -40.0,
+        90.0,
+        0.5,
+        "Warm air is thinner: less drag. A plating hall is often 25 to 35 C.",
+    ),
+    fld(
+        "wind_x",
+        "Gravity and atmosphere",
+        "Air flow along the line",
+        "m/s",
+        -20.0,
+        20.0,
+        0.1,
+        "A steady draught along the rail (extraction, a door). It pushes a swinging load.",
+    ),
     fld("wind_y", "Gravity and atmosphere", "Air flow across the line", "m/s", -20.0, 20.0, 0.1, "A steady draught across the rail."),
-    fld("liquid_density", "Liquid", "Liquid density", "kg/m3", 600.0, 2000.0, 1.0, "Water 1000, plating solutions 1050 to 1300. Heavier liquid lifts the jig more and drags more."),
-    fld("liquid_viscosity_mpas", "Liquid", "Liquid viscosity", "mPa s", 0.1, 500.0, 0.1, "Water 1.0 at 20 C. A thicker liquid settles the swing faster."),
-    fld("added_mass", "Liquid", "Added mass", "x", 0.0, 2.0, 0.05, "How much liquid the immersed jig drags along with it, as a fraction of the water in its outline. More makes the swing slower in the tank."),
-    fld("load_mass", "The load", "Jig and product mass", "kg", 1.0, 5000.0, 1.0, "Everything on the hook. The design's jig weight is the start value."),
-    fld("drag_coeff", "The load", "Drag coefficient", "", 0.1, 2.5, 0.01, "Shape of the load to the flow: 1.1 for a flat jig, 0.5 for a streamlined one, 2 for a flat plate face-on to a gust."),
-    fld("solidity", "The load", "Solid fraction of the outline", "", 0.01, 1.0, 0.01, "How much of the jig's outline is metal and product rather than gaps. It sets the buoyancy in a tank."),
-    fld("pivot_friction", "The load", "Hanger friction", "N m s/rad", 0.0, 500.0, 0.5, "Friction in the rope and the hanger. More stops the swing sooner."),
-    fld("rope_extra_mm", "The load", "Extra rope length", "mm", 0.0, 3000.0, 10.0, "Rope between the trolley and the hook beyond what the model shows. Longer swings slower."),
-    fld("sway_gain", "Sway", "Sway gain", "x", 0.0, 5.0, 0.05, "1 is the real swing. More exaggerates it to see it, 0 hides it. What is drawn is what hits the walls, so an exaggerated swing hits them sooner."),
+    fld(
+        "liquid_density",
+        "Liquid",
+        "Liquid density",
+        "kg/m3",
+        600.0,
+        2000.0,
+        1.0,
+        "Water 1000, plating solutions 1050 to 1300. Heavier liquid lifts the jig more and drags more.",
+    ),
+    fld(
+        "liquid_viscosity_mpas",
+        "Liquid",
+        "Liquid viscosity",
+        "mPa s",
+        0.1,
+        500.0,
+        0.1,
+        "Water 1.0 at 20 C. A thicker liquid settles the swing faster.",
+    ),
+    fld(
+        "added_mass",
+        "Liquid",
+        "Added mass",
+        "x",
+        0.0,
+        2.0,
+        0.05,
+        "How much liquid the immersed jig drags along with it, as a fraction of the water in its outline. More makes the swing slower in the tank.",
+    ),
+    fld(
+        "load_mass",
+        "The load",
+        "Jig and product mass",
+        "kg",
+        1.0,
+        5000.0,
+        1.0,
+        "Everything on the hook. The design's jig weight is the start value.",
+    ),
+    fld(
+        "drag_coeff",
+        "The load",
+        "Drag coefficient",
+        "",
+        0.1,
+        2.5,
+        0.01,
+        "Shape of the load to the flow: 1.1 for a flat jig, 0.5 for a streamlined one, 2 for a flat plate face-on to a gust.",
+    ),
+    fld(
+        "solidity",
+        "The load",
+        "Solid fraction of the outline",
+        "",
+        0.01,
+        1.0,
+        0.01,
+        "How much of the jig's outline is metal and product rather than gaps. It sets the buoyancy in a tank.",
+    ),
+    fld(
+        "pivot_friction",
+        "The load",
+        "Hanger friction",
+        "N m s/rad",
+        0.0,
+        500.0,
+        0.5,
+        "Friction in the rope and the hanger. More stops the swing sooner.",
+    ),
+    fld(
+        "rope_extra_mm",
+        "The load",
+        "Extra rope length",
+        "mm",
+        0.0,
+        3000.0,
+        10.0,
+        "Rope between the trolley and the hook beyond what the model shows. Longer swings slower.",
+    ),
+    fld(
+        "sway_gain",
+        "Sway",
+        "Sway gain",
+        "x",
+        0.0,
+        5.0,
+        0.05,
+        "1 is the real swing. More exaggerates it to see it, 0 hides it. What is drawn is what hits the walls, so an exaggerated swing hits them sooner.",
+    ),
     fld("swing_limit_deg", "Sway", "Largest swing", "deg", 1.0, 80.0, 0.5, "The hanger stops here, as a rope or a stop would."),
-    fld("accel_smoothing_s", "Sway", "Motion smoothing", "s", 0.0, 1.0, 0.01, "The PLC's positions arrive a few times a second: they are smoothed over this time before the acceleration is worked out."),
-    fld("wall_thickness_mm", "Solids and collisions", "Tank wall thickness", "mm", 0.0, 300.0, 1.0, "0 keeps the design's walls. A thicker wall is solid further in, so the jig stops sooner."),
-    fld("restitution", "Solids and collisions", "Bounce", "", 0.0, 1.0, 0.01, "How much of the speed a swinging load keeps when it hits a wall: 0 dead stop, 1 perfect bounce."),
-    fld("contact_friction", "Solids and collisions", "Contact friction", "", 0.0, 1.5, 0.01, "How much of the sliding speed along a wall is lost in a hit."),
-    fld("contact_margin_mm", "Solids and collisions", "Contact margin", "mm", 0.0, 50.0, 0.5, "The gap kept to a solid, so the load stops just short of it."),
-    fld("tank_mass", "Tanks rock", "Empty tank mass", "kg", 20.0, 5000.0, 10.0, "The tank and what is fixed to it, without the liquid. The liquid in it is added from its level."),
-    fld("mount_stiffness_knm", "Tanks rock", "Mount stiffness", "kN m/rad", 1.0, 400.0, 1.0, "How hard the mounts resist tilting. Softer mounts let a hit rock the tank further and for longer."),
-    fld("rock_damping", "Tanks rock", "Mount damping", "", 0.0, 1.5, 0.01, "How quickly the rocking dies away: 0 never, 1 settles without a swing back."),
-    fld("axis_stiffness", "Tanks rock", "Drive stiffness", "N/mm", 0.0, 500.0, 1.0, "How hard the PLC's axis pushes for each millimetre it is held back by a solid."),
-    fld("axis_force_max", "Tanks rock", "Drive force limit", "N", 0.0, 50000.0, 50.0, "The most the axis can push with, the motor's limit. It leans the tank it is pushed against."),
-    fld("loads.on", "Cartons on belts", "Cartons on", "0/1", 0.0, 1.0, 1.0, "1 runs the cartons on the belts of a conveyor line or a robot cell; 0 leaves them parked."),
-    fld("loads.traction", "Cartons on belts", "Grip on the belt", "", 0.02, 1.5, 0.01, "Friction between carton and belt: a carton accelerates with this times gravity and slides this far when the belt stops. Wet or oily belts grip less."),
+    fld(
+        "accel_smoothing_s",
+        "Sway",
+        "Motion smoothing",
+        "s",
+        0.0,
+        1.0,
+        0.01,
+        "The PLC's positions arrive a few times a second: they are smoothed over this time before the acceleration is worked out.",
+    ),
+    fld(
+        "wall_thickness_mm",
+        "Solids and collisions",
+        "Tank wall thickness",
+        "mm",
+        0.0,
+        300.0,
+        1.0,
+        "0 keeps the design's walls. A thicker wall is solid further in, so the jig stops sooner.",
+    ),
+    fld(
+        "restitution",
+        "Solids and collisions",
+        "Bounce",
+        "",
+        0.0,
+        1.0,
+        0.01,
+        "How much of the speed a swinging load keeps when it hits a wall: 0 dead stop, 1 perfect bounce.",
+    ),
+    fld(
+        "contact_friction",
+        "Solids and collisions",
+        "Contact friction",
+        "",
+        0.0,
+        1.5,
+        0.01,
+        "How much of the sliding speed along a wall is lost in a hit.",
+    ),
+    fld(
+        "contact_margin_mm",
+        "Solids and collisions",
+        "Contact margin",
+        "mm",
+        0.0,
+        50.0,
+        0.5,
+        "The gap kept to a solid, so the load stops just short of it.",
+    ),
+    fld(
+        "tank_mass",
+        "Tanks rock",
+        "Empty tank mass",
+        "kg",
+        20.0,
+        5000.0,
+        10.0,
+        "The tank and what is fixed to it, without the liquid. The liquid in it is added from its level.",
+    ),
+    fld(
+        "mount_stiffness_knm",
+        "Tanks rock",
+        "Mount stiffness",
+        "kN m/rad",
+        1.0,
+        400.0,
+        1.0,
+        "How hard the mounts resist tilting. Softer mounts let a hit rock the tank further and for longer.",
+    ),
+    fld(
+        "rock_damping",
+        "Tanks rock",
+        "Mount damping",
+        "",
+        0.0,
+        1.5,
+        0.01,
+        "How quickly the rocking dies away: 0 never, 1 settles without a swing back.",
+    ),
+    fld(
+        "axis_stiffness",
+        "Tanks rock",
+        "Drive stiffness",
+        "N/mm",
+        0.0,
+        500.0,
+        1.0,
+        "How hard the PLC's axis pushes for each millimetre it is held back by a solid.",
+    ),
+    fld(
+        "axis_force_max",
+        "Tanks rock",
+        "Drive force limit",
+        "N",
+        0.0,
+        50000.0,
+        50.0,
+        "The most the axis can push with, the motor's limit. It leans the tank it is pushed against.",
+    ),
+    fld(
+        "loads.on",
+        "Cartons on belts",
+        "Cartons on",
+        "0/1",
+        0.0,
+        1.0,
+        1.0,
+        "1 runs the cartons on the belts of a conveyor line or a robot cell; 0 leaves them parked.",
+    ),
+    fld(
+        "loads.traction",
+        "Cartons on belts",
+        "Grip on the belt",
+        "",
+        0.02,
+        1.5,
+        0.01,
+        "Friction between carton and belt: a carton accelerates with this times gravity and slides this far when the belt stops. Wet or oily belts grip less.",
+    ),
     fld("loads.restitution", "Cartons on belts", "Bounce", "", 0.0, 1.0, 0.01, "How much speed a carton keeps when it hits another or a stop plate."),
-    fld("loads.creator_every_s", "Cartons on belts", "Release every", "s", 0.0, 120.0, 0.5, "The load creator puts a carton on the first belt this often (0 stops it)."),
-    fld("loads.creator_spread_s", "Cartons on belts", "Release spread", "+/- s", 0.0, 60.0, 0.5, "Each interval varies by up to this much, so the cartons do not arrive evenly."),
-    fld("loads.first_after_s", "Cartons on belts", "First release after", "s", 0.0, 60.0, 0.5, "Nothing is released before this time, so several lines can start staggered."),
-    fld("loads.start_at_belt_speed", "Cartons on belts", "Released at belt speed", "0/1", 0.0, 1.0, 1.0, "1 puts the carton down already moving with the belt; 0 puts it down at rest and the belt has to take it up."),
-    fld("loads.congestion_mm", "Cartons on belts", "Congestion zone", "mm", 0.0, 1000.0, 10.0, "Nothing is released while a carton is within its own length plus this of the release point."),
-    fld("loads.end_stop", "Cartons on belts", "Stop plate at the end", "0/1", 0.0, 1.0, 1.0, "1 stops cartons at the end of the last belt; 0 lets them fall off and be cleared."),
-    fld("loads.floor_clear_s", "Cartons on belts", "Cleared after the floor", "s", 0.0, 120.0, 0.5, "A carton on the floor is removed this long after it landed, as Demo3D clears fallen loads."),
-    fld("loads.pick_wait_s", "Cartons on belts", "Robot waits", "s", 0.0, 60.0, 0.5, "A robot cell: a carton must stand at the end of the infeed this long before the robot picks it (0 switches the robot off)."),
-    fld("loads.pick_cycle_s", "Cartons on belts", "Robot pick and place", "s", 0.5, 30.0, 0.1, "How long the robot takes to carry the carton to the outfeed."),
-    fld("loads.belt_speed_mm_s", "Cartons on belts", "Belt speed override", "mm/s", 0.0, 3000.0, 10.0, "0 uses the line's own speed from the design."),
-    fld("loads.pec_mm", "Cartons on belts", "Photo-eye from the end", "mm", 0.0, 1000.0, 10.0, "How far before the discharge end of a belt its photo-eye looks."),
-    fld("plant.on", "Process plant", "Plant on", "0/1", 0.0, 1.0, 1.0, "1 runs the pumps and valves of a process plant; 0 holds every vessel where it is."),
+    fld(
+        "loads.creator_every_s",
+        "Cartons on belts",
+        "Release every",
+        "s",
+        0.0,
+        120.0,
+        0.5,
+        "The load creator puts a carton on the first belt this often (0 stops it).",
+    ),
+    fld(
+        "loads.creator_spread_s",
+        "Cartons on belts",
+        "Release spread",
+        "+/- s",
+        0.0,
+        60.0,
+        0.5,
+        "Each interval varies by up to this much, so the cartons do not arrive evenly.",
+    ),
+    fld(
+        "loads.first_after_s",
+        "Cartons on belts",
+        "First release after",
+        "s",
+        0.0,
+        60.0,
+        0.5,
+        "Nothing is released before this time, so several lines can start staggered.",
+    ),
+    fld(
+        "loads.start_at_belt_speed",
+        "Cartons on belts",
+        "Released at belt speed",
+        "0/1",
+        0.0,
+        1.0,
+        1.0,
+        "1 puts the carton down already moving with the belt; 0 puts it down at rest and the belt has to take it up.",
+    ),
+    fld(
+        "loads.congestion_mm",
+        "Cartons on belts",
+        "Congestion zone",
+        "mm",
+        0.0,
+        1000.0,
+        10.0,
+        "Nothing is released while a carton is within its own length plus this of the release point.",
+    ),
+    fld(
+        "loads.end_stop",
+        "Cartons on belts",
+        "Stop plate at the end",
+        "0/1",
+        0.0,
+        1.0,
+        1.0,
+        "1 stops cartons at the end of the last belt; 0 lets them fall off and be cleared.",
+    ),
+    fld(
+        "loads.floor_clear_s",
+        "Cartons on belts",
+        "Cleared after the floor",
+        "s",
+        0.0,
+        120.0,
+        0.5,
+        "A carton on the floor is removed this long after it landed, as Demo3D clears fallen loads.",
+    ),
+    fld(
+        "loads.pick_wait_s",
+        "Cartons on belts",
+        "Robot waits",
+        "s",
+        0.0,
+        60.0,
+        0.5,
+        "A robot cell: a carton must stand at the end of the infeed this long before the robot picks it (0 switches the robot off).",
+    ),
+    fld(
+        "loads.pick_cycle_s",
+        "Cartons on belts",
+        "Robot pick and place",
+        "s",
+        0.5,
+        30.0,
+        0.1,
+        "How long the robot takes to carry the carton to the outfeed.",
+    ),
+    fld(
+        "loads.belt_speed_mm_s",
+        "Cartons on belts",
+        "Belt speed override",
+        "mm/s",
+        0.0,
+        3000.0,
+        10.0,
+        "0 uses the line's own speed from the design.",
+    ),
+    fld(
+        "loads.pec_mm",
+        "Cartons on belts",
+        "Photo-eye from the end",
+        "mm",
+        0.0,
+        1000.0,
+        10.0,
+        "How far before the discharge end of a belt its photo-eye looks.",
+    ),
+    fld(
+        "plant.on",
+        "Process plant",
+        "Plant on",
+        "0/1",
+        0.0,
+        1.0,
+        1.0,
+        "1 runs the pumps and valves of a process plant; 0 holds every vessel where it is.",
+    ),
     fld("plant.flow_scale", "Process plant", "Pump flow", "x rated", 0.1, 2.0, 0.05, "Scales every pump's rated flow: a worn pump is below 1."),
-    fld("plant.shutoff_head_m", "Process plant", "Pump shut-off head", "m", 1.0, 100.0, 1.0, "The lift at which a pump delivers nothing; delivery falls off as the surfaces move apart."),
-    fld("plant.dry_pct", "Process plant", "Suction lost below", "%", 0.0, 20.0, 0.5, "A pump commanded to run with its source below this fill is running dry and moves nothing."),
+    fld(
+        "plant.shutoff_head_m",
+        "Process plant",
+        "Pump shut-off head",
+        "m",
+        1.0,
+        100.0,
+        1.0,
+        "The lift at which a pump delivers nothing; delivery falls off as the surfaces move apart.",
+    ),
+    fld(
+        "plant.dry_pct",
+        "Process plant",
+        "Suction lost below",
+        "%",
+        0.0,
+        20.0,
+        0.5,
+        "A pump commanded to run with its source below this fill is running dry and moves nothing.",
+    ),
     fld("plant.high_pct", "Process plant", "High level switch", "%", 50.0, 100.0, 1.0, "The fill at which the high level switch is made."),
     fld("plant.low_pct", "Process plant", "Low level switch", "%", 0.0, 50.0, 1.0, "The fill at which the low level switch is made."),
     fld("flow.pipe_dn_mm", "Flow and pressure", "Pipe bore", "mm", 5.0, 400.0, 1.0, "Inside diameter of the pipework from the pump to the tank."),
     fld("flow.pipe_length_m", "Flow and pressure", "Pipe length", "m", 0.5, 500.0, 0.5, "Length of the run from the pump to the tank."),
     fld("flow.roughness_mm", "Flow and pressure", "Pipe roughness", "mm", 0.0, 3.0, 0.001, "Plastic 0.0015, steel 0.045, old cast iron 0.25."),
-    fld("flow.fittings_k", "Flow and pressure", "Fittings loss", "K", 0.0, 100.0, 0.5, "Sum of the loss factors of the bends, valves and tees on the run."),
+    fld(
+        "flow.fittings_k",
+        "Flow and pressure",
+        "Fittings loss",
+        "K",
+        0.0,
+        100.0,
+        0.5,
+        "Sum of the loss factors of the bends, valves and tees on the run.",
+    ),
     fld("flow.pump_pressure_kpa", "Flow and pressure", "Pump pressure", "kPa", 0.0, 1500.0, 1.0, "Pressure the pump gives at the start of the run."),
     fld("flow.inlet_open", "Flow and pressure", "Fill valve open", "", 0.0, 1.0, 0.01, "How far the fill valve is open (the PLC's valve sets it)."),
     fld("flow.drain_dn_mm", "Flow and pressure", "Drain bore", "mm", 5.0, 300.0, 1.0, "Bore of the drain outlet of the tank."),
     fld("flow.drain_open", "Flow and pressure", "Drain valve open", "", 0.0, 1.0, 0.01, "How far the drain valve is open (the PLC's valve sets it)."),
-    fld("flow.drain_cd", "Flow and pressure", "Drain discharge coefficient", "", 0.3, 1.0, 0.01, "How well the drain passes liquid: 0.6 for a sharp outlet, 0.9 for a smooth one."),
+    fld(
+        "flow.drain_cd",
+        "Flow and pressure",
+        "Drain discharge coefficient",
+        "",
+        0.3,
+        1.0,
+        0.01,
+        "How well the drain passes liquid: 0.6 for a sharp outlet, 0.9 for a smooth one.",
+    ),
 ];
 
 impl Physics {
@@ -340,7 +728,17 @@ impl Physics {
     }
 }
 
-pub const PRESETS: &[&str] = &["Earth", "Moon", "Weightless", "Exaggerated sway", "Heavy liquid", "Rigid (no sway, no bounce)", "Air only (no collisions)", "Bolted-down tanks", "Loose tanks"];
+pub const PRESETS: &[&str] = &[
+    "Earth",
+    "Moon",
+    "Weightless",
+    "Exaggerated sway",
+    "Heavy liquid",
+    "Rigid (no sway, no bounce)",
+    "Air only (no collisions)",
+    "Bolted-down tanks",
+    "Loose tanks",
+];
 
 // ------------------------------------------------------------------------------------------------ the world
 
@@ -437,7 +835,11 @@ fn columns(r: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
 }
 
 fn obb_of(b: &Aabb) -> Obb {
-    Obb { c: [b.centre(0), b.centre(1), b.centre(2)], u: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], h: [0, 1, 2].map(|k| 0.5 * (b.max[k] - b.min[k])) }
+    Obb {
+        c: [b.centre(0), b.centre(1), b.centre(2)],
+        u: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        h: [0, 1, 2].map(|k| 0.5 * (b.max[k] - b.min[k])),
+    }
 }
 
 fn aabb_of(o: &Obb) -> Aabb {
@@ -692,12 +1094,21 @@ impl World {
         let parts = design["geometry"]["parts"].as_array().ok_or("the design has no geometry")?;
         let joints = design["geometry"]["joints"].as_array().ok_or("the design has no joints")?;
         let hooks = hook_axes(design);
-        let axes_of = hooks.get(index).cloned().ok_or(if hooks.is_empty() { "the design has no hook part".to_string() } else { format!("the design has {} hooks, not {}", hooks.len(), index + 1) })?;
+        let axes_of = hooks.get(index).cloned().ok_or(if hooks.is_empty() {
+            "the design has no hook part".to_string()
+        } else {
+            format!("the design has {} hooks, not {}", hooks.len(), index + 1)
+        })?;
         let named = |n: &str| joints.iter().find(|j| j["name"].as_str() == Some(n));
-        let (jx, jy, jz) = (named(&axes_of.x).ok_or("no X joint")?, named(&axes_of.y).ok_or("no Y joint")?, named(&axes_of.z).ok_or("no hoist joint")?);
+        let (jx, jy, jz) =
+            (named(&axes_of.x).ok_or("no X joint")?, named(&axes_of.y).ok_or("no Y joint")?, named(&axes_of.z).ok_or("no hoist joint")?);
         let hook = parts.iter().find(|p| p["name"].as_str() == Some(axes_of.hook.as_str())).ok_or("the design has no hook part")?;
         let bodies: Vec<Aabb> = hook["bodies"].as_array().map(|a| a.iter().filter_map(box_of).collect()).unwrap_or_default();
-        let jig_b = hook["bodies"].as_array().and_then(|a| a.iter().find(|b| b["name"].as_str().is_some_and(|n| n.ends_with(" jig")))).and_then(box_of).ok_or("the design has no jig")?;
+        let jig_b = hook["bodies"]
+            .as_array()
+            .and_then(|a| a.iter().find(|b| b["name"].as_str().is_some_and(|n| n.ends_with(" jig"))))
+            .and_then(box_of)
+            .ok_or("the design has no jig")?;
         // the carrier: the part the X joint moves (the bridge) and the part the Y joint moves (the trolley)
         let mut carriers: Vec<(String, Aabb, bool)> = Vec::new();
         for (j, with_y) in [(jx, false), (jy, true)] {
@@ -712,7 +1123,11 @@ impl World {
         let pivot = arr3(&jz["origin"]);
         let dirs = [arr3(&jx["axis"]), arr3(&jy["axis"]), arr3(&jz["axis"])];
         let axes = [AxisDir { dir: dirs[0] }, AxisDir { dir: dirs[1] }, AxisDir { dir: dirs[2] }];
-        let limits = [(num(&jx["limits"][0]), num(&jx["limits"][1])), (num(&jy["limits"][0]), num(&jy["limits"][1])), (num(&jz["limits"][0]), num(&jz["limits"][1]))];
+        let limits = [
+            (num(&jx["limits"][0]), num(&jx["limits"][1])),
+            (num(&jy["limits"][0]), num(&jy["limits"][1])),
+            (num(&jz["limits"][0]), num(&jz["limits"][1])),
+        ];
         let solid_words: Vec<String> = s.solid_parts.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
         let mut solids = Vec::new();
         let mut liquids = Vec::new();
@@ -732,7 +1147,10 @@ impl World {
             if (!fixed && !is_tank && !(named && p["grounded"] != false)) || name.contains(" mount") {
                 continue;
             }
-            let bs: Vec<(String, Aabb)> = p["bodies"].as_array().map(|a| a.iter().filter_map(|b| Some((b["name"].as_str()?.to_string(), box_of(b)?))).collect()).unwrap_or_default();
+            let bs: Vec<(String, Aabb)> = p["bodies"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|b| Some((b["name"].as_str()?.to_string(), box_of(b)?))).collect())
+                .unwrap_or_default();
             if bs.is_empty() {
                 continue;
             }
@@ -763,7 +1181,11 @@ impl World {
                 solids.push(Solid { name: bn.clone(), bounds, tank: tank_idx });
             }
             if let (true, Some(floor)) = (is_tank && level > 0.0, bs.iter().find(|b| b.0.contains(" floor"))) {
-                let wall_t = bs.iter().filter(|b| b.0.contains(" wall ")).map(|b| (0..3).map(|k| b.1.max[k] - b.1.min[k]).fold(f64::MAX, f64::min)).fold(f64::MAX, f64::min);
+                let wall_t = bs
+                    .iter()
+                    .filter(|b| b.0.contains(" wall "))
+                    .map(|b| (0..3).map(|k| b.1.max[k] - b.1.min[k]).fold(f64::MAX, f64::min))
+                    .fold(f64::MAX, f64::min);
                 let wall_t = if wall_t.is_finite() && wall_t < 1e6 { wall_t } else { 0.0 };
                 let (dx, dy) = (tank.max[0] - tank.min[0] - 2.0 * wall_t, tank.max[1] - tank.min[1] - 2.0 * wall_t);
                 let area = (dx * dy / 1.0e6).max(0.01);
@@ -789,7 +1211,20 @@ impl World {
                 p.load_mass = kg;
             }
         }
-        let mut world = World { s: p, rig: Rig { pivot, bodies, jig: jig_b, axes, limits }, solids, liquids, tanks, st: State::default(), jig_m, rest_pairs: Default::default(), hook: axes_of, carriers, movers: Vec::new(), tanks_passive: false };
+        let mut world = World {
+            s: p,
+            rig: Rig { pivot, bodies, jig: jig_b, axes, limits },
+            solids,
+            liquids,
+            tanks,
+            st: State::default(),
+            jig_m,
+            rest_pairs: Default::default(),
+            hook: axes_of,
+            carriers,
+            movers: Vec::new(),
+            tanks_passive: false,
+        };
         world.rest_pairs = world.overlapping_at_rest();
         Ok(world)
     }
@@ -851,7 +1286,8 @@ impl World {
         // the swing as it is drawn: the gain applied and kept inside the sway joints' range, so what is drawn is what is checked
         let r = rotation(self.shown(phi[1]), -self.shown(phi[0])); // about X: +angle swings toward +Y; about Y: +angle swings toward -X
         let p = self.rig.pivot;
-        let shift = [self.rig.axes[0].dir[0] * c[0] + self.rig.axes[1].dir[0] * c[1], self.rig.axes[0].dir[1] * c[0] + self.rig.axes[1].dir[1] * c[1], 0.0];
+        let shift =
+            [self.rig.axes[0].dir[0] * c[0] + self.rig.axes[1].dir[0] * c[1], self.rig.axes[0].dir[1] * c[0] + self.rig.axes[1].dir[1] * c[1], 0.0];
         let o = obb_of(body);
         let v = [o.c[0] - p[0], o.c[1] - p[1], o.c[2] - p[2] - c[2]];
         let w = apply(&r, v);
@@ -922,7 +1358,13 @@ impl World {
     /// This transporter as it is now, as solids for the others: the load as it swings, the bridge and the trolley.
     pub fn mover_boxes(&self) -> Vec<Mover> {
         let (c, phi) = (self.st.carrier, self.st.phi);
-        let mut out: Vec<Mover> = self.rig.bodies.iter().enumerate().map(|(i, b)| Mover { name: format!("{} body {}", self.hook.hook, i + 1), obb: self.load_obb(b, c, phi) }).collect();
+        let mut out: Vec<Mover> = self
+            .rig
+            .bodies
+            .iter()
+            .enumerate()
+            .map(|(i, b)| Mover { name: format!("{} body {}", self.hook.hook, i + 1), obb: self.load_obb(b, c, phi) })
+            .collect();
         out.extend(self.carriers.iter().map(|(n, b, y)| Mover { name: n.clone(), obb: self.carrier_obb(b, *y, c) }));
         out
     }
@@ -1069,7 +1511,10 @@ impl World {
         let j = self.load_box(&self.rig.jig, c, phi);
         let mut best: f64 = 0.0;
         for b in &self.liquids {
-            let inside = j.min[0] >= b.bounds.min[0] - 1.0 && j.max[0] <= b.bounds.max[0] + 1.0 && j.min[1] >= b.bounds.min[1] - 1.0 && j.max[1] <= b.bounds.max[1] + 1.0;
+            let inside = j.min[0] >= b.bounds.min[0] - 1.0
+                && j.max[0] <= b.bounds.max[0] + 1.0
+                && j.min[1] >= b.bounds.min[1] - 1.0
+                && j.max[1] <= b.bounds.max[1] + 1.0;
             if !inside {
                 continue;
             }
@@ -1246,7 +1691,8 @@ impl World {
                 let visc = self.s.liquid_viscosity_mpas / 1000.0;
                 for ax in 0..2 {
                     // the swing in this direction exposes the jig's face across it
-                    let (w_along, area) = if ax == 0 { (self.jig_m[0], self.jig_m[1] * self.jig_m[2]) } else { (self.jig_m[1], self.jig_m[0] * self.jig_m[2]) };
+                    let (w_along, area) =
+                        if ax == 0 { (self.jig_m[0], self.jig_m[1] * self.jig_m[2]) } else { (self.jig_m[1], self.jig_m[0] * self.jig_m[2]) };
                     let i_cm = (m + m_add) * (w_along * w_along + self.jig_m[2] * self.jig_m[2]) / 12.0;
                     let inertia = i_cm + (m + m_add) * rope * rope;
                     let wind = if ax == 0 { self.s.wind_x } else { self.s.wind_y };

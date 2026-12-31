@@ -1,10 +1,10 @@
 //! The HMI page: how to run the HMI beside the emulation, by manufacturer, with buttons that open the Windows settings window to change.
 
+use crate::App;
 use crate::theme::*;
 use crate::widgets::*;
-use crate::App;
 use egui::{RichText, Ui};
-use ittoot_bridge::hmiinfo::{self, Opener, MAKERS};
+use ittoot_bridge::hmiinfo::{self, MAKERS, Opener};
 
 #[derive(Default)]
 pub struct HmiState {

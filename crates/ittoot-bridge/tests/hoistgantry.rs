@@ -2,7 +2,7 @@
 //! not on this machine (set ITTOOT_HOISTGANTRY_PROJECT to the .ap18 to point it elsewhere).
 
 use ittoot_bridge::area::AreaRole;
-use ittoot_bridge::discover::{auto_config, ScanLimits};
+use ittoot_bridge::discover::{ScanLimits, auto_config};
 use ittoot_bridge::table::tables_for;
 
 const DEFAULT: &str = r"C:\WORK\Development\ITTOOT\Projects\Siemens\V18\1511-1_HoistGantry_v0.3.9_V18\1511-1_HoistGantry_v0.3.9_V18.ap18";
@@ -149,7 +149,9 @@ fn demo_cycle_runs_on_the_real_data_without_stalling() {
     let st = station_points(&records);
     let mut p = plan(&infer(&records, &Default::default()), &st, &[]).expect("a plan");
     add_devices(&mut p, &sensor_points(&records), &st, &[]);
-    for s in &st { println!("STATION {:?}", s); }
+    for s in &st {
+        println!("STATION {:?}", s);
+    }
     let mut demo = Demo::new(&p, &st).expect("a demo");
     let mut last_move = 0.0;
     let mut t = 0.0;

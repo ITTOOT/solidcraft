@@ -50,7 +50,11 @@ pub fn page_images(path: &Path) -> Result<Vec<PageImage>, String> {
                     note = format!("image filter {} is not handled", filter.map(|f| String::from_utf8_lossy(&f).into_owned()).unwrap_or_default());
                     continue;
                 }
-                let parms = s.dict.get(b"DecodeParms").ok().and_then(|o| resolve(&doc, o).or_else(|| o.as_array().ok().and_then(|a| a.first()).and_then(|x| resolve(&doc, x))));
+                let parms = s
+                    .dict
+                    .get(b"DecodeParms")
+                    .ok()
+                    .and_then(|o| resolve(&doc, o).or_else(|| o.as_array().ok().and_then(|a| a.first()).and_then(|x| resolve(&doc, x))));
                 let k = parms.as_ref().and_then(|p| int(p, b"K")).unwrap_or(0);
                 if k >= 0 {
                     note = "only CCITT Group 4 scans are handled".into();

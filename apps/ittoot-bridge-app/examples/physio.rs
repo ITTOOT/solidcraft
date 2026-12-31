@@ -7,7 +7,9 @@ fn main() -> Result<(), String> {
     let text = std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?;
     let design: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     // a hoist design has tanks; the other applications have none
-    let liquids: Vec<String> = World::from_design(&design, &Physics::default()).map(|w| w.liquids.iter().map(|b| b.name.strip_prefix("Tank ").unwrap_or(&b.name).to_string()).collect()).unwrap_or_default();
+    let liquids: Vec<String> = World::from_design(&design, &Physics::default())
+        .map(|w| w.liquids.iter().map(|b| b.name.strip_prefix("Tank ").unwrap_or(&b.name).to_string()).collect())
+        .unwrap_or_default();
     print!("{}", ittoot_bridge::physio::scl(&design, &liquids));
     Ok(())
 }

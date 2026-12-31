@@ -69,7 +69,18 @@ impl DataArea {
     pub fn new(id: impl Into<String>, role: AreaRole, kind: AreaKind, source: impl Into<String>) -> Self {
         let source = source.into();
         let label = label_of(&source);
-        DataArea { id: id.into(), role, kind, label, source, connection: None, enabled: true, origin: Origin::User, notes: String::new(), project: String::new() }
+        DataArea {
+            id: id.into(),
+            role,
+            kind,
+            label,
+            source,
+            connection: None,
+            enabled: true,
+            origin: Origin::User,
+            notes: String::new(),
+            project: String::new(),
+        }
     }
 }
 

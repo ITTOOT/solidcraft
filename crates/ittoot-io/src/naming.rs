@@ -99,7 +99,11 @@ pub enum Scope {
 pub enum Postfix {
     None,
     /// `01`, `02` ... counting in `scope`.
-    Number { start: u32, width: usize, scope: Scope },
+    Number {
+        start: u32,
+        width: usize,
+        scope: Scope,
+    },
     /// The station's letter (`TRANSPORTER-A` gives `A`).
     AreaLetter,
     /// The address (`20_3`).
@@ -113,7 +117,15 @@ impl Postfix {
     pub fn label(&self) -> String {
         match self {
             Postfix::None => "none".into(),
-            Postfix::Number { width, scope, .. } => format!("{} number ({})", "0".repeat(width.saturating_sub(1)) + "1", match scope { Scope::Global => "whole list", Scope::Station => "per station", Scope::Module => "per module" }),
+            Postfix::Number { width, scope, .. } => format!(
+                "{} number ({})",
+                "0".repeat(width.saturating_sub(1)) + "1",
+                match scope {
+                    Scope::Global => "whole list",
+                    Scope::Station => "per station",
+                    Scope::Module => "per module",
+                }
+            ),
             Postfix::AreaLetter => "area letter (A, B ...)".into(),
             Postfix::Address => "address (20_3)".into(),
             Postfix::ChannelLetter => "channel letter (A, B ...)".into(),
@@ -234,7 +246,10 @@ pub fn apply(points: &mut [IoPoint], opts: &NameOptions) {
         let md_n = *md;
         let prefix = opts.prefix.text(p.address.kind);
         let body: Vec<String> = if spare {
-            vec!["spare".into(), p.address.byte.to_string()].into_iter().chain((!p.address.kind.is_analog()).then(|| p.address.bit.to_string())).collect()
+            vec!["spare".into(), p.address.byte.to_string()]
+                .into_iter()
+                .chain((!p.address.kind.is_analog()).then(|| p.address.bit.to_string()))
+                .collect()
         } else {
             base_words(p, opts.strip_area_suffix)
         };
@@ -277,7 +292,8 @@ pub fn apply(points: &mut [IoPoint], opts: &NameOptions) {
                 segs.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("_")
             }
             _ => {
-                let all: Vec<String> = std::iter::once(prefix).filter(|p| !p.is_empty()).chain(body).chain(posts).flat_map(|w| words_of(&w)).collect();
+                let all: Vec<String> =
+                    std::iter::once(prefix).filter(|p| !p.is_empty()).chain(body).chain(posts).flat_map(|w| words_of(&w)).collect();
                 join(&all, opts.case)
             }
         };
@@ -319,7 +335,10 @@ mod tests {
 
     #[test]
     fn the_house_style_is_prefix_camel_words_and_a_counter() {
-        let mut v = vec![pt("TRANSPORTER-A", "I20", 20, 0, IoKind::DigitalIn, "QS-POWER SWITCH-A"), pt("TRANSPORTER-A", "Q20", 20, 1, IoKind::DigitalOut, "UP-A")];
+        let mut v = vec![
+            pt("TRANSPORTER-A", "I20", 20, 0, IoKind::DigitalIn, "QS-POWER SWITCH-A"),
+            pt("TRANSPORTER-A", "Q20", 20, 1, IoKind::DigitalOut, "UP-A"),
+        ];
         apply(&mut v, &NameOptions::default());
         assert_eq!(v.first().map(|p| p.name.as_str()), Some("i_qsPowerSwitchA_01"));
         assert_eq!(v.get(1).map(|p| p.name.as_str()), Some("q_upA_02"));
@@ -328,10 +347,24 @@ mod tests {
     #[test]
     fn other_styles_and_area_letters() {
         let mut v = vec![pt("TRANSPORTER-B", "I30", 30, 3, IoKind::DigitalIn, "SB-DN-B")];
-        let o = NameOptions { case: Case::SnakeCase, prefix: Prefix::IecX, postfix1: Postfix::AreaLetter, postfix2: Postfix::None, strip_area_suffix: true, name_spares: true };
+        let o = NameOptions {
+            case: Case::SnakeCase,
+            prefix: Prefix::IecX,
+            postfix1: Postfix::AreaLetter,
+            postfix2: Postfix::None,
+            strip_area_suffix: true,
+            name_spares: true,
+        };
         apply(&mut v, &o);
         assert_eq!(v.first().map(|p| p.name.as_str()), Some("ix_sb_dn_b"));
-        let o = NameOptions { case: Case::UpperSnake, prefix: Prefix::None, postfix1: Postfix::Address, postfix2: Postfix::None, strip_area_suffix: false, name_spares: true };
+        let o = NameOptions {
+            case: Case::UpperSnake,
+            prefix: Prefix::None,
+            postfix1: Postfix::Address,
+            postfix2: Postfix::None,
+            strip_area_suffix: false,
+            name_spares: true,
+        };
         apply(&mut v, &o);
         assert_eq!(v.first().map(|p| p.name.as_str()), Some("SB_DN_B_30_3"));
     }

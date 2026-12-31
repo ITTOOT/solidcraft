@@ -2,17 +2,17 @@
 
 use ittoot_bridge::area::{AreaKind, DataArea};
 use ittoot_bridge::connection::{Connection, LinkState, Protocol};
-use ittoot_bridge::driver::{value_from_literal, PlcDriver, Value};
-use ittoot_bridge::infer::{records_from_db, Record};
+use ittoot_bridge::driver::{PlcDriver, Value, value_from_literal};
+use ittoot_bridge::infer::{Record, records_from_db};
 use ittoot_bridge::scl;
-use ittoot_bridge::table::{files_under, tables_for, Table};
+use ittoot_bridge::table::{Table, files_under, tables_for};
 use ittoot_db::{DbConfig, Engine, Grid, TableInfo};
 use ittoot_opcua::{OpcUaConfig, OpcUaDriver};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 /// One piece of background work whose answer is collected by `poll`.
@@ -37,7 +37,7 @@ impl<T: Send + 'static> Job<T> {
 /// Look for the data areas of every PLC project, each on its own, so two PLCs with data blocks of the same name keep both;
 /// every area is marked with the project it was found in.
 pub fn scan_projects(projects: &[String], extra_folders: &[String]) -> ittoot_bridge::discover::Discovery {
-    use ittoot_bridge::discover::{auto_config, Discovery, ScanLimits};
+    use ittoot_bridge::discover::{Discovery, ScanLimits, auto_config};
     let mut all = Discovery::default();
     for (i, p) in projects.iter().enumerate() {
         let mut d = auto_config(std::slice::from_ref(p), if i == 0 { extra_folders } else { &[] }, ScanLimits::default());
@@ -93,7 +93,13 @@ pub fn build(areas: &[DataArea]) -> Built {
             for (path, literal) in &db.initial {
                 if let Some(v) = value_from_literal(literal) {
                     let key = format!("{}.{}", db.name, path);
-                    start_values.insert(match &conn { Some(c) => ittoot_bridge::table::scoped(c, &key), None => key }, v);
+                    start_values.insert(
+                        match &conn {
+                            Some(c) => ittoot_bridge::table::scoped(c, &key),
+                            None => key,
+                        },
+                        v,
+                    );
                 }
             }
         }
@@ -164,7 +170,9 @@ impl SolidLink {
                 let names = conn
                     .ask("engine.execute", serde_json::json!({"command": "joint.list", "params": {}}))
                     .ok()
-                    .and_then(|r| r["result"]["joints"].as_array().map(|a| a.iter().filter_map(|j| j["name"].as_str().map(String::from)).collect::<Vec<_>>()))
+                    .and_then(|r| {
+                        r["result"]["joints"].as_array().map(|a| a.iter().filter_map(|j| j["name"].as_str().map(String::from)).collect::<Vec<_>>())
+                    })
                     .unwrap_or_default();
                 format!("joints:{}", names.join("|"))
             };
@@ -176,79 +184,91 @@ impl SolidLink {
                     waiting.push(next);
                 }
                 let last_drive = waiting.iter().rposition(|m| matches!(m, PushMsg::Drive(_)));
-                let todo: Vec<PushMsg> = waiting.into_iter().enumerate().filter(|(i, m)| !matches!(m, PushMsg::Drive(_)) || Some(*i) == last_drive).map(|(_, m)| m).collect();
+                let todo: Vec<PushMsg> = waiting
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, m)| !matches!(m, PushMsg::Drive(_)) || Some(*i) == last_drive)
+                    .map(|(_, m)| m)
+                    .collect();
                 for msg in todo {
-                match msg {
-                    PushMsg::Probe => {
-                        let _ = say.send(joints_of(&mut conn));
-                    }
-                    PushMsg::Call { tag, command, params } => {
-                        let r = conn.ask("engine.execute", serde_json::json!({"command": command, "params": params}));
-                        let body = match r {
-                            Ok(v) => v["result"].clone(),
-                            Err(e) => serde_json::json!({"error": e.to_string()}),
-                        };
-                        let _ = say.send(format!("call:{tag}:{body}"));
-                    }
-                    PushMsg::SaveAs(path) => {
-                        if !build_ok {
-                            continue;
+                    match msg {
+                        PushMsg::Probe => {
+                            let _ = say.send(joints_of(&mut conn));
                         }
-                        if let Some(dir) = path.parent() {
-                            let _ = std::fs::create_dir_all(dir);
+                        PushMsg::Call { tag, command, params } => {
+                            let r = conn.ask("engine.execute", serde_json::json!({"command": command, "params": params}));
+                            let body = match r {
+                                Ok(v) => v["result"].clone(),
+                                Err(e) => serde_json::json!({"error": e.to_string()}),
+                            };
+                            let _ = say.send(format!("call:{tag}:{body}"));
                         }
-                        let c = serde_json::json!({"command": "file.save_as", "params": {"path": path.display().to_string(), "overwrite": true}});
-                        let r = run(&mut conn, std::slice::from_ref(&c));
-                        let _ = ittoot_bridge::deploy::journal(&journal, &c, &match &r { Ok(_) => "ok".to_string(), Err(e) => format!("refused: {e}") });
-                        let _ = say.send(match r {
-                            Ok(_) => format!("saved as {}", path.display()),
-                            Err(e) => format!("save failed: {e}"),
-                        });
-                    }
-                    PushMsg::Build(cmds) => {
-                        let mut n = 0;
-                        let mut failed: Option<String> = None;
-                        for c in &cmds {
-                            match run(&mut conn, std::slice::from_ref(c)) {
-                                Ok(_) => {
-                                    n += 1;
-                                    let _ = ittoot_bridge::deploy::journal(&journal, c, "ok");
-                                }
-                                Err(e) => {
-                                    let _ = ittoot_bridge::deploy::journal(&journal, c, &format!("refused: {e}"));
-                                    failed = Some(e);
-                                    break;
+                        PushMsg::SaveAs(path) => {
+                            if !build_ok {
+                                continue;
+                            }
+                            if let Some(dir) = path.parent() {
+                                let _ = std::fs::create_dir_all(dir);
+                            }
+                            let c = serde_json::json!({"command": "file.save_as", "params": {"path": path.display().to_string(), "overwrite": true}});
+                            let r = run(&mut conn, std::slice::from_ref(&c));
+                            let _ = ittoot_bridge::deploy::journal(
+                                &journal,
+                                &c,
+                                &match &r {
+                                    Ok(_) => "ok".to_string(),
+                                    Err(e) => format!("refused: {e}"),
+                                },
+                            );
+                            let _ = say.send(match r {
+                                Ok(_) => format!("saved as {}", path.display()),
+                                Err(e) => format!("save failed: {e}"),
+                            });
+                        }
+                        PushMsg::Build(cmds) => {
+                            let mut n = 0;
+                            let mut failed: Option<String> = None;
+                            for c in &cmds {
+                                match run(&mut conn, std::slice::from_ref(c)) {
+                                    Ok(_) => {
+                                        n += 1;
+                                        let _ = ittoot_bridge::deploy::journal(&journal, c, "ok");
+                                    }
+                                    Err(e) => {
+                                        let _ = ittoot_bridge::deploy::journal(&journal, c, &format!("refused: {e}"));
+                                        failed = Some(e);
+                                        break;
+                                    }
                                 }
                             }
+                            build_ok = failed.is_none();
+                            probe_after = true;
+                            let r: Result<usize, String> = match failed {
+                                Some(e) => Err(e),
+                                None => Ok(n),
+                            };
+                            let _ = say.send(match r {
+                                Ok(n) => format!("built: {n} commands accepted"),
+                                Err(e) => format!("build stopped: {e}"),
+                            });
                         }
-                        build_ok = failed.is_none();
-                        probe_after = true;
-                        let r: Result<usize, String> = match failed {
-                            Some(e) => Err(e),
-                            None => Ok(n),
-                        };
-                        let _ = say.send(match r {
-                            Ok(n) => format!("built: {n} commands accepted"),
-                            Err(e) => format!("build stopped: {e}"),
-                        });
-                    }
-                    PushMsg::Colour(cmds) => {
-                        if let Err(e) = run(&mut conn, &cmds) {
-                            let _ = say.send(format!("colour failed: {e}"));
-                        }
-                    }
-                    PushMsg::Drive(cmds) => {
-                        if let Err(e) = run(&mut conn, &cmds) {
-                            // a drive is sent five times a second: only a failure is worth a line
-                            if let Some(c) = cmds.first() {
-                                let _ = ittoot_bridge::deploy::journal(&journal, c, &format!("drive failed: {e}"));
+                        PushMsg::Colour(cmds) => {
+                            if let Err(e) = run(&mut conn, &cmds) {
+                                let _ = say.send(format!("colour failed: {e}"));
                             }
-                            let _ = say.send(format!("drive failed: {e}"));
-                        } else {
-                            let _ = say.send("driving".to_string());
+                        }
+                        PushMsg::Drive(cmds) => {
+                            if let Err(e) = run(&mut conn, &cmds) {
+                                // a drive is sent five times a second: only a failure is worth a line
+                                if let Some(c) = cmds.first() {
+                                    let _ = ittoot_bridge::deploy::journal(&journal, c, &format!("drive failed: {e}"));
+                                }
+                                let _ = say.send(format!("drive failed: {e}"));
+                            } else {
+                                let _ = say.send("driving".to_string());
+                            }
                         }
                     }
-                }
                 }
                 if probe_after {
                     probe_after = false;
@@ -361,7 +381,8 @@ impl Drop for Poller {
 }
 
 pub fn opcua_config(c: &Connection, password: &str, pki: &Path) -> OpcUaConfig {
-    let scheme_host = if c.host.starts_with("opc.tcp://") { c.host.clone() } else { format!("opc.tcp://{}:{}", c.host, c.effective_port().unwrap_or(4840)) };
+    let scheme_host =
+        if c.host.starts_with("opc.tcp://") { c.host.clone() } else { format!("opc.tcp://{}:{}", c.host, c.effective_port().unwrap_or(4840)) };
     let mut cfg = OpcUaConfig::new(scheme_host, pki);
     if !c.username.is_empty() {
         cfg.username = Some(c.username.clone());

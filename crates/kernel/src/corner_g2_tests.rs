@@ -389,7 +389,8 @@ fn a_setback_too_short_for_the_fill_names_what_solidcores_corner_needs() {
     let short = fillet_g2_corners(&body, &edges, 3.0, &[(corner, 3.5)]).unwrap_err().to_string();
     // 3.5595 on the reference runs, 3.563 on Windows: the least is certified on a grid of thousandths by a test that flips with the
     // last digits of the platform's maths
-    let (_, tail) = short.split_once("is too short for its corner's fill: solidcore's corner needs a setback of at least ").unwrap_or_else(|| panic!("{short}"));
+    let (_, tail) =
+        short.split_once("is too short for its corner's fill: solidcore's corner needs a setback of at least ").unwrap_or_else(|| panic!("{short}"));
     let named: f64 = tail.split(" mm").next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{short}"));
     assert!((named - 3.5595).abs() < 0.005 * 3.5595, "{short}");
     assert!(!short.contains("builds"), "{short}");

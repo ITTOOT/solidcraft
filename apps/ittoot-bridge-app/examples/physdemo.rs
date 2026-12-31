@@ -9,9 +9,9 @@
 //! the jig must never overlap a tank, a column or a fence, however it is driven.
 use ittoot_bridge::fluid::{self, Level};
 use ittoot_bridge::loads::Line;
-use ittoot_bridge::plant::{Plant, PlantSet};
 use ittoot_bridge::physics::{Physics, World};
-use serde_json::{json, Value};
+use ittoot_bridge::plant::{Plant, PlantSet};
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 fn app() -> solidcraft_control::auth::App {
@@ -22,8 +22,8 @@ fn app() -> solidcraft_control::auth::App {
 const SCRIPT: &[(f64, f64, f64, f64)] = &[
     (0.0, 0.0, 0.0, 0.0),
     (2.0, 0.0, 0.0, 0.0),
-    (4.5, 1500.0, 0.0, 0.0),   // run to the tank
-    (9.0, 1500.0, 0.0, 0.0),   // the load swings on
+    (4.5, 1500.0, 0.0, 0.0),     // run to the tank
+    (9.0, 1500.0, 0.0, 0.0),     // the load swings on
     (12.0, 1500.0, 0.0, 1000.0), // lower into the liquid
     (16.0, 1500.0, 0.0, 1000.0),
     (18.5, 1800.0, 0.0, 1000.0), // drive sideways into the wall
@@ -56,9 +56,12 @@ fn main() -> Result<(), String> {
     let lines = args.get(3).is_some_and(|a| a == "lines");
     let engine = args.get(3).is_some_and(|a| a == "engine");
     let shots = if stress || lines || engine { args.get(4).cloned() } else { args.get(3).cloned() };
-    let design: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let script: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default())).map_err(|e| format!("no token: {e}"))?;
+    let design: Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let script: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default()))
+        .map_err(|e| format!("no token: {e}"))?;
     let mut conn = solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim()));
     let mut run = |c: &str, p: Value| conn.ask("engine.execute", json!({"command": c, "params": p})).map_err(|e| format!("{c}: {e}"));
 
@@ -66,7 +69,11 @@ fn main() -> Result<(), String> {
     for c in &script {
         run(c["command"].as_str().unwrap_or(""), c["params"].clone())?;
     }
-    let mut ask = |m: &str, p: Value| solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim())).ask(m, p).map_err(|e| format!("{m}: {e}"));
+    let mut ask = |m: &str, p: Value| {
+        solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim()))
+            .ask(m, p)
+            .map_err(|e| format!("{m}: {e}"))
+    };
     ask("ui.set", json!({"perspective": true}))?;
     ask("ui.camera", json!({"target": [1700, 0, 1700], "yaw": -0.55, "pitch": 0.3, "distance": 7500}))?;
 
@@ -195,7 +202,13 @@ fn run_stress(world: &mut World, design: &Value, port: &str, token: &str) -> Res
         if o.blocked.iter().any(|b| *b) {
             stopped_frames += 1;
         }
-        for (j, v) in [("Gantry X", o.carrier[0]), ("Gantry Y", o.carrier[1]), ("Hoist Z", o.carrier[2]), ("Sway Rx", o.sway_deg[0]), ("Sway Ry", o.sway_deg[1])] {
+        for (j, v) in [
+            ("Gantry X", o.carrier[0]),
+            ("Gantry Y", o.carrier[1]),
+            ("Hoist Z", o.carrier[2]),
+            ("Sway Rx", o.sway_deg[0]),
+            ("Sway Ry", o.sway_deg[1]),
+        ] {
             run("joint.drive", json!({"joint": j, "value": v, "quiet": true}))?;
         }
         for (tank, deg) in &o.rock_deg {
@@ -211,7 +224,12 @@ fn run_stress(world: &mut World, design: &Value, port: &str, token: &str) -> Res
         if n > 0 {
             bad += 1;
             if bad <= 5 {
-                println!("frame {f}: Solidcraft sees {n} overlaps: {}  carrier {:?} swing {:?}", c["result"]["collisions"].to_string().chars().take(260).collect::<String>(), o.carrier, o.phi_deg);
+                println!(
+                    "frame {f}: Solidcraft sees {n} overlaps: {}  carrier {:?} swing {:?}",
+                    c["result"]["collisions"].to_string().chars().take(260).collect::<String>(),
+                    o.carrier,
+                    o.phi_deg
+                );
             }
         }
     }
@@ -220,7 +238,12 @@ fn run_stress(world: &mut World, design: &Value, port: &str, token: &str) -> Res
 }
 
 /// Cartons on the belts of a conveyor line or a robot cell, in a real Solidcraft.
-fn run_lines(design: &Value, run: &mut impl FnMut(&str, Value) -> Result<Value, String>, ask: &mut impl FnMut(&str, Value) -> Result<Value, String>, shots: Option<String>) -> Result<(), String> {
+fn run_lines(
+    design: &Value,
+    run: &mut impl FnMut(&str, Value) -> Result<Value, String>,
+    ask: &mut impl FnMut(&str, Value) -> Result<Value, String>,
+    shots: Option<String>,
+) -> Result<(), String> {
     if design["meta"]["application"] == "process" {
         return run_plant(design, run, ask, shots);
     }
@@ -240,7 +263,8 @@ fn run_lines(design: &Value, run: &mut impl FnMut(&str, Value) -> Result<Value, 
         let dt = last.elapsed().as_secs_f64();
         last = Instant::now();
         // the first belt is stopped between 8 and 12 s: the cartons queue and the creator waits for a clear start
-        let run_state: Vec<Option<f64>> = line.belts.iter().enumerate().map(|(i, _)| if i == 0 && (8.0..12.0).contains(&t) { Some(0.0) } else { None }).collect();
+        let run_state: Vec<Option<f64>> =
+            line.belts.iter().enumerate().map(|(i, _)| if i == 0 && (8.0..12.0).contains(&t) { Some(0.0) } else { None }).collect();
         let out = line.step(dt, &set, 9.80665, &run_state);
         for p in &out.poses {
             run("joint.drive", json!({"joint": p.joints[0], "value": p.x, "quiet": true}))?;
@@ -248,7 +272,11 @@ fn run_lines(design: &Value, run: &mut impl FnMut(&str, Value) -> Result<Value, 
         }
         if t >= next_log {
             next_log += 2.0;
-            let xs: Vec<String> = line.loads.iter().map(|l| format!("{:?}@{:.0}", std::mem::discriminant(&l.phase) == std::mem::discriminant(&ittoot_bridge::loads::Phase::OnBelt), l.x)).collect();
+            let xs: Vec<String> = line
+                .loads
+                .iter()
+                .map(|l| format!("{:?}@{:.0}", std::mem::discriminant(&l.phase) == std::mem::discriminant(&ittoot_bridge::loads::Phase::OnBelt), l.x))
+                .collect();
             println!("t {t:5.1}  on belts {}  fallen {}  eyes {:?}  {}", out.on_belts, out.fallen, out.occupied, xs.join(" "));
         }
         if let (Some(s), Some(at)) = (&shots, shot_at.iter().position(|a| t >= *a && *a > 0.0)) {
@@ -263,7 +291,12 @@ fn run_lines(design: &Value, run: &mut impl FnMut(&str, Value) -> Result<Value, 
 }
 
 /// A process plant in a real Solidcraft: the raw tank feeds the reactor through its pump for a while, then the reactor drains to the product tank.
-fn run_plant(design: &Value, run: &mut impl FnMut(&str, Value) -> Result<Value, String>, ask: &mut impl FnMut(&str, Value) -> Result<Value, String>, shots: Option<String>) -> Result<(), String> {
+fn run_plant(
+    design: &Value,
+    run: &mut impl FnMut(&str, Value) -> Result<Value, String>,
+    ask: &mut impl FnMut(&str, Value) -> Result<Value, String>,
+    shots: Option<String>,
+) -> Result<(), String> {
     ask("ui.camera", json!({"target": [8000, 2000, 1000], "yaw": -0.7, "pitch": 0.5, "distance": 26000}))?;
     let mut plant = Plant::from_design(design)?;
     let set = PlantSet { flow_scale: 6.0, ..PlantSet::default() };
@@ -302,7 +335,12 @@ fn run_plant(design: &Value, run: &mut impl FnMut(&str, Value) -> Result<Value, 
 
 /// The physics running inside Solidcraft's engine: a plating or hoist design is driven along SCRIPT, a process plant gets its pumps run, a conveyor
 /// line or robot cell its creator. This program only sends the commanded positions and PLC signals and reads what comes back.
-fn run_engine(design: &Value, run: &mut impl FnMut(&str, Value) -> Result<Value, String>, ask: &mut impl FnMut(&str, Value) -> Result<Value, String>, shots: Option<String>) -> Result<(), String> {
+fn run_engine(
+    design: &Value,
+    run: &mut impl FnMut(&str, Value) -> Result<Value, String>,
+    ask: &mut impl FnMut(&str, Value) -> Result<Value, String>,
+    shots: Option<String>,
+) -> Result<(), String> {
     let app = design["meta"]["application"].as_str().unwrap_or("plating").to_string();
     let mut settings = json!({"plc": ittoot_bridge::physio::standard_links()});
     if app == "process" {
@@ -363,8 +401,12 @@ fn run_engine(design: &Value, run: &mut impl FnMut(&str, Value) -> Result<Value,
         }
         if t >= next_log {
             next_log += 2.0;
-            let x = r["drives"].as_array().and_then(|a| a.iter().find(|d| d["joint"] == "Gantry X")).map(|d| d["value"].to_string()).unwrap_or_default();
-            println!("t {t:5.1}  blocked {}  hits {}  carrier x {x}  belts {}  levels {}  {}", r["blocked"], r["hits"], r["on_belts"], r["levels"], r["message"]);
+            let x =
+                r["drives"].as_array().and_then(|a| a.iter().find(|d| d["joint"] == "Gantry X")).map(|d| d["value"].to_string()).unwrap_or_default();
+            println!(
+                "t {t:5.1}  blocked {}  hits {}  carrier x {x}  belts {}  levels {}  {}",
+                r["blocked"], r["hits"], r["on_belts"], r["levels"], r["message"]
+            );
         }
         if let (Some(s), Some(at)) = (&shots, shot_at.iter().position(|a| t >= *a && *a > 0.0)) {
             let n = shot_at[at];

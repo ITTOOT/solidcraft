@@ -17,7 +17,15 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 7] = [Format::SiemensTiaXml, Format::SiemensTagCsv, Format::RockwellCsv, Format::Iec61131, Format::MitsubishiCsv, Format::OmronTxt, Format::GenericCsv];
+    pub const ALL: [Format; 7] = [
+        Format::SiemensTiaXml,
+        Format::SiemensTagCsv,
+        Format::RockwellCsv,
+        Format::Iec61131,
+        Format::MitsubishiCsv,
+        Format::OmronTxt,
+        Format::GenericCsv,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -107,7 +115,14 @@ pub fn render(format: Format, points: &[IoPoint], table_name: &str) -> Export {
             text.push_str("Name;Path;Data Type;Logical Address;Comment;Hmi Visible;Hmi Accessible;Hmi Writeable\n");
             for p in &ps {
                 let dt = if p.address.kind.is_analog() { "Word" } else { "Bool" };
-                text.push_str(&format!("{};{};{};{};{};True;True;True\n", csv(p.final_name(), ';'), csv(table_name, ';'), dt, p.address.iec(), csv(&comment(p), ';')));
+                text.push_str(&format!(
+                    "{};{};{};{};{};True;True;True\n",
+                    csv(p.final_name(), ';'),
+                    csv(table_name, ';'),
+                    dt,
+                    p.address.iec(),
+                    csv(&comment(p), ';')
+                ));
             }
         }
         Format::RockwellCsv => {
@@ -115,7 +130,11 @@ pub fn render(format: Format, points: &[IoPoint], table_name: &str) -> Export {
             notes.push("Rockwell addresses are slot based: the module's byte number is used as the slot (Local:<slot>:I.Data.<bit>). Set the real slots before importing.".into());
             for p in &ps {
                 let io = if p.address.kind.is_input() { "I" } else { "O" };
-                let spec = if p.address.kind.is_analog() { format!("Local:{}:{io}.Ch{}Data", p.address.byte, 0) } else { format!("Local:{}:{io}.Data.{}", p.address.byte, p.address.bit) };
+                let spec = if p.address.kind.is_analog() {
+                    format!("Local:{}:{io}.Ch{}Data", p.address.byte, 0)
+                } else {
+                    format!("Local:{}:{io}.Data.{}", p.address.byte, p.address.bit)
+                };
                 text.push_str(&format!("ALIAS,,{},{},,{},(RADIX := Decimal)\n", ident(p.final_name(), 40), csv(&comment(p), ','), spec));
             }
         }
@@ -123,7 +142,13 @@ pub fn render(format: Format, points: &[IoPoint], table_name: &str) -> Export {
             text.push_str("(* IO list: located variables. Paste into a global variable list. *)\nVAR_GLOBAL\n");
             for p in &ps {
                 let dt = if p.address.kind.is_analog() { "WORD" } else { "BOOL" };
-                text.push_str(&format!("    {} AT {} : {}; (* {} *)\n", ident(p.final_name(), 255), p.address.iec(), dt, comment(p).replace("*)", "* )")));
+                text.push_str(&format!(
+                    "    {} AT {} : {}; (* {} *)\n",
+                    ident(p.final_name(), 255),
+                    p.address.iec(),
+                    dt,
+                    comment(p).replace("*)", "* )")
+                ));
             }
             text.push_str("END_VAR\n");
         }
@@ -132,7 +157,11 @@ pub fn render(format: Format, points: &[IoPoint], table_name: &str) -> Export {
             notes.push("Mitsubishi devices are numbered X0, X1 ... in hex: byte*8+bit of the Siemens-style address is used. Analog channels are not listed. Check against the real device map.".into());
             for p in ps.iter().filter(|p| !p.address.kind.is_analog()) {
                 let dev = if p.address.kind.is_input() { 'X' } else { 'Y' };
-                text.push_str(&format!("\"{dev}{:X}\",\"{}\"\n", p.address.byte * 8 + u32::from(p.address.bit), format!("{} {}", p.final_name(), comment(p)).replace('"', "'")));
+                text.push_str(&format!(
+                    "\"{dev}{:X}\",\"{}\"\n",
+                    p.address.byte * 8 + u32::from(p.address.bit),
+                    format!("{} {}", p.final_name(), comment(p)).replace('"', "'")
+                ));
             }
         }
         Format::OmronTxt => {

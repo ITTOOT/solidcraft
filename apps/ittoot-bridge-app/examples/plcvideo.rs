@@ -8,10 +8,10 @@
 //! it stands), the camera along the keyframes of a JSON file, and one `ui.render` per frame (no screen recording needed).
 //! usage: plcvideo record <opc.tcp://ip:4840> <SimRw.exe> <instance> <out.csv> [seconds]
 //!        plcvideo render <design folder> <control port> <recording.csv> <camera.json> <frames folder> [fps] [first frame]
-use ittoot_bridge::devices::{hex, MOVING_GREEN};
+use ittoot_bridge::devices::{MOVING_GREEN, hex};
 use ittoot_bridge::driver::{PlcDriver, Value};
 use ittoot_opcua::{OpcUaConfig, OpcUaDriver};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -46,9 +46,13 @@ fn record(a: &[String]) -> Result<(), String> {
     let inst = a.get(2).ok_or("no instance")?.clone();
     let out = a.get(3).ok_or("no output file")?;
     let limit: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(90.0);
-    let mut plc = OpcUaDriver::new(OpcUaConfig::new(url.clone(), std::env::temp_dir().join("ittoot-opcua-plcvideo-pki"))).map_err(|e| e.to_string())?;
+    let mut plc =
+        OpcUaDriver::new(OpcUaConfig::new(url.clone(), std::env::temp_dir().join("ittoot-opcua-plcvideo-pki"))).map_err(|e| e.to_string())?;
     plc.connect().map_err(|e| e.to_string())?;
-    let keys: Vec<String> = (0..4).map(|i| format!("{T}.axes[{i}].drive.status.actualPosition")).chain((0..2).map(|i| format!("{T}.transports[{i}].control.status.atStation"))).collect();
+    let keys: Vec<String> = (0..4)
+        .map(|i| format!("{T}.axes[{i}].drive.status.actualPosition"))
+        .chain((0..2).map(|i| format!("{T}.transports[{i}].control.status.atStation")))
+        .collect();
     let set = |tag: String, v: &str| -> Result<(), String> {
         let o = std::process::Command::new(&simrw).args([inst.as_str(), "set", tag.as_str(), v]).output().map_err(|e| format!("SimRw: {e}"))?;
         if o.status.success() { Ok(()) } else { Err(format!("SimRw set {tag}: {}", String::from_utf8_lossy(&o.stdout))) }
@@ -60,11 +64,38 @@ fn record(a: &[String]) -> Result<(), String> {
     // stations are rows: T6 = 5, T12 = 11, T23 = 22, T18 = 17, T3 = 2, T26 = 25 (A serves T1..T14, B T16..T27 in the model)
     use Step::*;
     let steps = vec![
-        Go(0, 5), Go(1, 22), WaitAt(0, 5), WaitAt(1, 22),
-        Lower(0), Lower(1), WaitZ(0, 1360.0, true), WaitZ(1, 1360.0, true), Dwell(3.0), Raise(0), Raise(1), WaitZ(0, 160.0, false), WaitZ(1, 160.0, false),
-        Go(0, 11), Go(1, 17), WaitAt(0, 11), WaitAt(1, 17),
-        Lower(0), WaitZ(0, 1360.0, true), Dwell(2.0), Raise(0), Lower(1), WaitZ(0, 160.0, false), WaitZ(1, 1360.0, true), Dwell(2.0), Raise(1), WaitZ(1, 160.0, false),
-        Go(0, 2), Go(1, 25), WaitAt(0, 2), WaitAt(1, 25), Dwell(1.5),
+        Go(0, 5),
+        Go(1, 22),
+        WaitAt(0, 5),
+        WaitAt(1, 22),
+        Lower(0),
+        Lower(1),
+        WaitZ(0, 1360.0, true),
+        WaitZ(1, 1360.0, true),
+        Dwell(3.0),
+        Raise(0),
+        Raise(1),
+        WaitZ(0, 160.0, false),
+        WaitZ(1, 160.0, false),
+        Go(0, 11),
+        Go(1, 17),
+        WaitAt(0, 11),
+        WaitAt(1, 17),
+        Lower(0),
+        WaitZ(0, 1360.0, true),
+        Dwell(2.0),
+        Raise(0),
+        Lower(1),
+        WaitZ(0, 160.0, false),
+        WaitZ(1, 1360.0, true),
+        Dwell(2.0),
+        Raise(1),
+        WaitZ(1, 160.0, false),
+        Go(0, 2),
+        Go(1, 25),
+        WaitAt(0, 2),
+        WaitAt(1, 25),
+        Dwell(1.5),
     ];
     let mut f = std::fs::File::create(out).map_err(|e| e.to_string())?;
     writeln!(f, "t,ax,az,bx,bz").map_err(|e| e.to_string())?;
@@ -163,7 +194,8 @@ fn render(a: &[String]) -> Result<(), String> {
     let fps: f64 = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(12.0);
     // resume after a stop: the first frame to render (the ones before it are already in the folder)
     let first: usize = a.get(6).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let design: Json = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let design: Json =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let cams: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(cam_file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(csv).map_err(|e| e.to_string())?;
     let samples: Vec<Sample> = text
@@ -188,13 +220,35 @@ fn render(a: &[String]) -> Result<(), String> {
         }
     };
     // joint values: A's X runs east from 0, B's west from the far end; the hoists from the PLC's "up" height (150 mm)
-    let b_start = design["geometry"]["joints"].as_array().and_then(|js| js.iter().find(|j| j["name"] == "Transporter B X")).map(|j| j["origin"][0].as_f64().unwrap_or(0.0)).unwrap_or(0.0);
+    let b_start = design["geometry"]["joints"]
+        .as_array()
+        .and_then(|js| js.iter().find(|j| j["name"] == "Transporter B X"))
+        .map(|j| j["origin"][0].as_f64().unwrap_or(0.0))
+        .unwrap_or(0.0);
     let joints = |p: [f64; 4]| -> [(String, f64); 4] {
-        [("Transporter A X".into(), p[0]), ("Transporter A Z".into(), (p[1] - 150.0).clamp(0.0, 1220.0)), ("Transporter B X".into(), b_start - p[2]), ("Transporter B Z".into(), (p[3] - 150.0).clamp(0.0, 1220.0))]
+        [
+            ("Transporter A X".into(), p[0]),
+            ("Transporter A Z".into(), (p[1] - 150.0).clamp(0.0, 1220.0)),
+            ("Transporter B X".into(), b_start - p[2]),
+            ("Transporter B Z".into(), (p[3] - 150.0).clamp(0.0, 1220.0)),
+        ]
     };
     // the mesh bodies of each moving part, with their own looks (design.json `visual`)
     let looks = |part: &str| -> Vec<(String, String, f64, f64)> {
-        design["visual"]["parts"][part]["bodies"].as_array().cloned().unwrap_or_default().iter().filter_map(|b| Some((b["name"].as_str()?.to_string(), b["color"].as_str()?.to_string(), b["metallic"].as_f64().unwrap_or(0.0), b["roughness"].as_f64().unwrap_or(0.55)))).collect()
+        design["visual"]["parts"][part]["bodies"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|b| {
+                Some((
+                    b["name"].as_str()?.to_string(),
+                    b["color"].as_str()?.to_string(),
+                    b["metallic"].as_f64().unwrap_or(0.0),
+                    b["roughness"].as_f64().unwrap_or(0.55),
+                ))
+            })
+            .collect()
     };
     let groups: Vec<(usize, Vec<(String, String, f64, f64)>)> = vec![
         (0, [looks("Transporter A bridge"), looks("Transporter A trolley")].concat()),
@@ -202,7 +256,8 @@ fn render(a: &[String]) -> Result<(), String> {
         (2, [looks("Transporter B bridge"), looks("Transporter B trolley")].concat()),
         (3, looks("Transporter B hook")),
     ];
-    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default())).map_err(|e| format!("no token: {e}"))?;
+    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default()))
+        .map_err(|e| format!("no token: {e}"))?;
     let mut conn = solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim()));
     let mut run = |m: &str, p: Json| conn.ask(m, p).map_err(|e| format!("{m}: {e}"));
     std::fs::create_dir_all(frames).map_err(|e| e.to_string())?;
@@ -242,7 +297,10 @@ fn render(a: &[String]) -> Result<(), String> {
                     }
                 }
                 for (colour, metallic, roughness, names) in by {
-                    run("engine.execute", json!({"command": "appearance.assign", "params": {"bodies": names, "color": colour, "opacity": 1.0, "pbr": {"metallic": metallic, "roughness": roughness, "dielectric_ior": 1.5}}}))?;
+                    run(
+                        "engine.execute",
+                        json!({"command": "appearance.assign", "params": {"bodies": names, "color": colour, "opacity": 1.0, "pbr": {"metallic": metallic, "roughness": roughness, "dielectric_ior": 1.5}}}),
+                    )?;
                 }
             }
         }
@@ -264,7 +322,12 @@ fn render(a: &[String]) -> Result<(), String> {
                 let (ta, tb) = (num(&c0, "t"), num(c1, "t"));
                 let k = ease(if tb > ta { (t - ta) / (tb - ta) } else { 1.0 });
                 let (g0, g1) = (target_of(&c0), target_of(c1));
-                ([0, 1, 2].map(|j| lerp(g0[j], g1[j], k)), lerp(num(&c0, "yaw"), num(c1, "yaw"), k), lerp(num(&c0, "pitch"), num(c1, "pitch"), k), lerp(num(&c0, "distance"), num(c1, "distance"), k))
+                (
+                    [0, 1, 2].map(|j| lerp(g0[j], g1[j], k)),
+                    lerp(num(&c0, "yaw"), num(c1, "yaw"), k),
+                    lerp(num(&c0, "pitch"), num(c1, "pitch"), k),
+                    lerp(num(&c0, "distance"), num(c1, "distance"), k),
+                )
             }
             None => (target_of(&c0), num(&c0, "yaw"), num(&c0, "pitch"), num(&c0, "distance")),
         };

@@ -3,15 +3,15 @@ use serde_json::json;
 
 fn design() -> Json {
     json!({"geometry": {"process": {
-        "vessels": [
-            {"tag": "T1", "joint": "Vessel T1 Level", "heightMm": 2000, "baseMm": 50, "volumeL": 1000, "level0Mm": 1000},
-            {"tag": "T2", "joint": "Vessel T2 Level", "heightMm": 2000, "baseMm": 50, "volumeL": 1000, "level0Mm": 0},
-        ],
-        "pumps": [{"tag": "P1", "flowLpm": 120}],
-        "lines": [
-            {"from": "T1", "to": "P1", "valve": "XV1", "flowLpm": 120},
-            {"from": "P1", "to": "T2", "valve": "XV2", "flowLpm": 120},
-        ]}}})
+    "vessels": [
+        {"tag": "T1", "joint": "Vessel T1 Level", "heightMm": 2000, "baseMm": 50, "volumeL": 1000, "level0Mm": 1000},
+        {"tag": "T2", "joint": "Vessel T2 Level", "heightMm": 2000, "baseMm": 50, "volumeL": 1000, "level0Mm": 0},
+    ],
+    "pumps": [{"tag": "P1", "flowLpm": 120}],
+    "lines": [
+        {"from": "T1", "to": "P1", "valve": "XV1", "flowLpm": 120},
+        {"from": "P1", "to": "T2", "valve": "XV2", "flowLpm": 120},
+    ]}}})
 }
 
 fn run(p: &mut Plant, secs: f64, on: bool, xv: f64) -> PlantOut {

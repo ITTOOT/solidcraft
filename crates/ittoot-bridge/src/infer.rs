@@ -248,7 +248,10 @@ fn axis_ref(r: &Record, letter: char) -> Option<Option<i64>> {
     let want = letter.to_string();
     r.fields.iter().find_map(|(k, v)| {
         let w = words(k);
-        (w.len() == 2 && ((w[0] == "axis" && w[1] == want) || (w[1] == "axis" && w[0] == want))).then(|| number(v)).flatten().map(|n| (n >= 0.0).then_some(n as i64))
+        (w.len() == 2 && ((w[0] == "axis" && w[1] == want) || (w[1] == "axis" && w[0] == want)))
+            .then(|| number(v))
+            .flatten()
+            .map(|n| (n >= 0.0).then_some(n as i64))
     })
 }
 
@@ -296,10 +299,7 @@ pub fn infer(records: &[Record], overrides: &BTreeMap<String, f64>) -> Inference
         let subject = axis_label(axis, &letters);
         let lows: Vec<&&Sensor> = mine.iter().filter(|s| s.side == Side::Low).collect();
         let highs: Vec<&&Sensor> = mine.iter().filter(|s| s.side == Side::High).collect();
-        let (Some(lo), Some(hi)) = (
-            lows.iter().min_by(|a, b| a.pos.total_cmp(&b.pos)),
-            highs.iter().max_by(|a, b| a.pos.total_cmp(&b.pos)),
-        ) else {
+        let (Some(lo), Some(hi)) = (lows.iter().min_by(|a, b| a.pos.total_cmp(&b.pos)), highs.iter().max_by(|a, b| a.pos.total_cmp(&b.pos))) else {
             out.warnings.push(format!("{subject}: only one end has limit sensors; its length cannot be worked out from them."));
             continue;
         };
@@ -356,7 +356,9 @@ pub fn infer(records: &[Record], overrides: &BTreeMap<String, f64>) -> Inference
                     value: span,
                     unit: "mm",
                     confidence: Confidence::Low,
-                    method: "The lowest sensor is far from zero, so the part of the rail beyond the sensors is unknown; this is the sensed part only.".into(),
+                    method:
+                        "The lowest sensor is far from zero, so the part of the rail beyond the sensors is unknown; this is the sensed part only."
+                            .into(),
                     evidence,
                     overridden: false,
                 },
@@ -409,59 +411,75 @@ fn stations_rules(stations: &[&Record], letters: &BTreeMap<i64, char>, overrides
     let src = stations.first().map(|r| format!("{}.{}", r.db, r.array)).unwrap_or_default();
     let ev = |d: String| vec![Evidence { source: src.clone(), detail: d }];
 
-    push(out, overrides, Inferred {
-        key: "stations.count".into(),
-        subject: "Stations".into(),
-        quantity: "Number of stations".into(),
-        value: stations.len() as f64,
-        unit: "",
-        confidence: Confidence::High,
-        method: "Rows in the station table that have a position.".into(),
-        evidence: ev(format!("{} rows", stations.len())),
-        overridden: false,
-    });
+    push(
+        out,
+        overrides,
+        Inferred {
+            key: "stations.count".into(),
+            subject: "Stations".into(),
+            quantity: "Number of stations".into(),
+            value: stations.len() as f64,
+            unit: "",
+            confidence: Confidence::High,
+            method: "Rows in the station table that have a position.".into(),
+            evidence: ev(format!("{} rows", stations.len())),
+            overridden: false,
+        },
+    );
     if xs.len() >= 3
         && let Some(step) = median_step(&xs)
     {
-        push(out, overrides, Inferred {
-            key: "stations.pitch".into(),
-            subject: "Stations".into(),
-            quantity: "Spacing between stations along X".into(),
-            value: step,
-            unit: "mm",
-            confidence: Confidence::Medium,
-            method: "Middle value of the gaps between neighbouring station positions.".into(),
-            evidence: ev(format!("x from {} to {}", xs.first().copied().unwrap_or(0.0), xs.last().copied().unwrap_or(0.0))),
-            overridden: false,
-        });
+        push(
+            out,
+            overrides,
+            Inferred {
+                key: "stations.pitch".into(),
+                subject: "Stations".into(),
+                quantity: "Spacing between stations along X".into(),
+                value: step,
+                unit: "mm",
+                confidence: Confidence::Medium,
+                method: "Middle value of the gaps between neighbouring station positions.".into(),
+                evidence: ev(format!("x from {} to {}", xs.first().copied().unwrap_or(0.0), xs.last().copied().unwrap_or(0.0))),
+                overridden: false,
+            },
+        );
     }
     if let Some(w) = stations.iter().find_map(|r| r.num_with(&["width"]).map(|(_, v)| v)) {
-        push(out, overrides, Inferred {
-            key: "stations.width".into(),
-            subject: "Stations".into(),
-            quantity: "Station width".into(),
-            value: w,
-            unit: "mm",
-            confidence: Confidence::Medium,
-            method: "The width field of the station rows.".into(),
-            evidence: ev(format!("width = {w}")),
-            overridden: false,
-        });
+        push(
+            out,
+            overrides,
+            Inferred {
+                key: "stations.width".into(),
+                subject: "Stations".into(),
+                quantity: "Station width".into(),
+                value: w,
+                unit: "mm",
+                confidence: Confidence::Medium,
+                method: "The width field of the station rows.".into(),
+                evidence: ev(format!("width = {w}")),
+                overridden: false,
+            },
+        );
     }
     // Reach the vertical axis needs: the deepest 'down' position.
     if let Some(drop) = stations.iter().filter_map(|r| r.num_with(&["z", "down"]).map(|(_, v)| v)).max_by(f64::total_cmp) {
         let up = stations.iter().filter_map(|r| r.num_with(&["z", "up"]).map(|(_, v)| v)).min_by(f64::total_cmp).unwrap_or(0.0);
-        push(out, overrides, Inferred {
-            key: "stations.hoist_drop".into(),
-            subject: "Stations".into(),
-            quantity: "Hoist drop needed (up to deepest down)".into(),
-            value: drop - up,
-            unit: "mm",
-            confidence: Confidence::Medium,
-            method: "Deepest 'down' position minus the highest 'up' position over all stations.".into(),
-            evidence: ev(format!("up {up}, down {drop}")),
-            overridden: false,
-        });
+        push(
+            out,
+            overrides,
+            Inferred {
+                key: "stations.hoist_drop".into(),
+                subject: "Stations".into(),
+                quantity: "Hoist drop needed (up to deepest down)".into(),
+                value: drop - up,
+                unit: "mm",
+                confidence: Confidence::Medium,
+                method: "Deepest 'down' position minus the highest 'up' position over all stations.".into(),
+                evidence: ev(format!("up {up}, down {drop}")),
+                overridden: false,
+            },
+        );
     }
 
     // Cross-check every station coordinate against the length worked out for its axis.
@@ -473,7 +491,10 @@ fn stations_rules(stations: &[&Record], letters: &BTreeMap<i64, char>, overrides
         if let (Some(reach), Some(length)) = (reach, length)
             && reach > length
         {
-            warn.push(format!("{}: a station is at {reach}, beyond the length {length} worked out from the limit sensors.", axis_label(*axis, letters)));
+            warn.push(format!(
+                "{}: a station is at {reach}, beyond the length {length} worked out from the limit sensors.",
+                axis_label(*axis, letters)
+            ));
         }
     }
     out.warnings.extend(warn);
@@ -490,8 +511,15 @@ mod tests {
     fn rail() -> Vec<Record> {
         let mut v = Vec::new();
         for (axis, hi) in [(0, 11900.0), (1, 5900.0)] {
-            for (i, (name, pos)) in [("LIM_LOW_LOW", 20.0), ("LIM_LOW", 100.0), ("LIM_HIGH", hi), ("LIM_HIGH_HIGH", hi + 80.0)].into_iter().enumerate() {
-                v.push(rec("Limits_01", "rows", axis * 4 + i, &[("axis", &axis.to_string()), ("sensor", &format!("\"{name}\"")), ("triggerPosition", &pos.to_string())]));
+            for (i, (name, pos)) in
+                [("LIM_LOW_LOW", 20.0), ("LIM_LOW", 100.0), ("LIM_HIGH", hi), ("LIM_HIGH_HIGH", hi + 80.0)].into_iter().enumerate()
+            {
+                v.push(rec(
+                    "Limits_01",
+                    "rows",
+                    axis * 4 + i,
+                    &[("axis", &axis.to_string()), ("sensor", &format!("\"{name}\"")), ("triggerPosition", &pos.to_string())],
+                ));
             }
         }
         v
@@ -526,7 +554,12 @@ mod tests {
     fn stations_give_pitch_drop_and_a_cross_check() {
         let mut recs = rail();
         for (i, x) in [500.0, 2000.0, 3500.0, 5000.0].into_iter().enumerate() {
-            recs.push(rec("Stations_01", "stations", i, &[("x", &x.to_string()), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")]));
+            recs.push(rec(
+                "Stations_01",
+                "stations",
+                i,
+                &[("x", &x.to_string()), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")],
+            ));
         }
         let inf = infer(&recs, &BTreeMap::new());
         assert_eq!(inf.get("stations.pitch").unwrap().value, 1500.0);
@@ -540,10 +573,22 @@ mod tests {
 
     #[test]
     fn every_transporter_row_names_its_own_axis_rows() {
-        let t = |i: usize, name: &str, x: &str, y: &str, z: &str| rec("Transport_01", "transports", i, &[("name", name), ("axisX", x), ("axisY", y), ("axisZ", z), ("speed", "500.0")]);
-        let rows = vec![t(0, "'Transporter A'", "0", "-1", "1"), t(1, "'Transporter B'", "2", "-1", "3"), rec("Transport_01", "axes", 0, &[("name", "'Transporter A X'"), ("limitMax", "21400.0")])];
+        let t = |i: usize, name: &str, x: &str, y: &str, z: &str| {
+            rec("Transport_01", "transports", i, &[("name", name), ("axisX", x), ("axisY", y), ("axisZ", z), ("speed", "500.0")])
+        };
+        let rows = vec![
+            t(0, "'Transporter A'", "0", "-1", "1"),
+            t(1, "'Transporter B'", "2", "-1", "3"),
+            rec("Transport_01", "axes", 0, &[("name", "'Transporter A X'"), ("limitMax", "21400.0")]),
+        ];
         let c = carriers(&rows);
-        assert_eq!(c, vec![CarrierAxes { name: "Transporter A".into(), axes: [Some(0), None, Some(1)] }, CarrierAxes { name: "Transporter B".into(), axes: [Some(2), None, Some(3)] }]);
+        assert_eq!(
+            c,
+            vec![
+                CarrierAxes { name: "Transporter A".into(), axes: [Some(0), None, Some(1)] },
+                CarrierAxes { name: "Transporter B".into(), axes: [Some(2), None, Some(3)] }
+            ]
+        );
         assert!(carriers(&rail()).is_empty(), "a gantry's data has no transporter rows");
     }
 

@@ -6,7 +6,7 @@
 //! driven onto the same stand; B has to stop against A, then follows when A has gone. The physics of both transporters runs here
 //! (`runner`), Solidcraft only draws it and measures: every pair of solids, the two transporters' included, must stay apart.
 //! Prints the worst overlap of each scene (the deepest bounding-box extent of an overlap, mm) and every step that overlapped.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn app() -> solidcraft_control::auth::App {
     solidcraft_control::auth::App { name: "Solidcraft", data_dir: || None, env: |_| None, utc: |s| s.to_string(), default_port: 0 }
@@ -15,8 +15,16 @@ fn app() -> solidcraft_control::auth::App {
 /// (seconds, X, Y, hoist) the PLC would command; straight lines between the keys.
 type Key = (f64, f64, f64, f64);
 
-const RIM: &[Key] = &[(0.0, 1800.0, 0.0, 0.0), (1.0, 1800.0, 0.0, 0.0), (3.0, 1800.0, 0.0, 1220.0), (5.0, 1800.0, 0.0, 1220.0), (6.0, 1800.0, 0.0, 0.0)];
-const WALL: &[Key] = &[(0.0, 1500.0, 0.0, 0.0), (1.0, 1500.0, 0.0, 0.0), (3.0, 1500.0, 0.0, 1000.0), (4.0, 1500.0, 0.0, 1000.0), (6.0, 1800.0, 0.0, 1000.0), (8.0, 1800.0, 0.0, 1000.0)];
+const RIM: &[Key] =
+    &[(0.0, 1800.0, 0.0, 0.0), (1.0, 1800.0, 0.0, 0.0), (3.0, 1800.0, 0.0, 1220.0), (5.0, 1800.0, 0.0, 1220.0), (6.0, 1800.0, 0.0, 0.0)];
+const WALL: &[Key] = &[
+    (0.0, 1500.0, 0.0, 0.0),
+    (1.0, 1500.0, 0.0, 0.0),
+    (3.0, 1500.0, 0.0, 1000.0),
+    (4.0, 1500.0, 0.0, 1000.0),
+    (6.0, 1800.0, 0.0, 1000.0),
+    (8.0, 1800.0, 0.0, 1000.0),
+];
 
 fn at(keys: &[Key], t: f64) -> [f64; 3] {
     for w in keys.windows(2) {
@@ -35,9 +43,12 @@ fn main() -> Result<(), String> {
     let dir = args.get(1).ok_or("usage: physclear <design folder> <port> [rim|wall|all]")?;
     let port = args.get(2).ok_or("no control port")?;
     let which = args.get(3).map(String::as_str).unwrap_or("all");
-    let design: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let script: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default())).map_err(|e| format!("no token: {e}"))?;
+    let design: Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let script: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default()))
+        .map_err(|e| format!("no token: {e}"))?;
     let mut conn = solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim()));
     let mut run = |c: &str, p: Value| conn.ask("engine.execute", json!({"command": c, "params": p})).map_err(|e| format!("{c}: {e}"));
     println!("building the model: {} commands", script.len());
@@ -114,7 +125,15 @@ fn main() -> Result<(), String> {
                 let depth = (0..3).map(|k| bb["max"][k].as_f64().unwrap_or(0.0) - bb["min"][k].as_f64().unwrap_or(0.0)).fold(f64::MAX, f64::min);
                 if depth > here {
                     here = depth;
-                    let cat = |n: &str| if n.starts_with("Gantry") { "load" } else if n.starts_with("Tank") { "tank" } else { "other" };
+                    let cat = |n: &str| {
+                        if n.starts_with("Gantry") {
+                            "load"
+                        } else if n.starts_with("Tank") {
+                            "tank"
+                        } else {
+                            "other"
+                        }
+                    };
                     what = format!("{} [{}] / {} [{}] volume {volume:.1} mm3", a, cat(a), b, cat(b));
                 }
             }
@@ -128,13 +147,41 @@ fn main() -> Result<(), String> {
                 }
             }
             if here > 0.0 && std::env::var("PHYSCLEAR_ALL").is_ok() {
-                println!("{name} t {t:5.2} cmd x {:6.0} z {:6.0}: overlap {here:.2} mm ({what}) blocked {} rock {}", c[0], c[2], step["result"]["blocked"], step["result"]["drives"].as_array().map(|d| d.iter().filter(|x| x["joint"].as_str().is_some_and(|j| j.contains("Rock"))).map(|x| format!("{:.2}", x["value"].as_f64().unwrap_or(0.0))).collect::<Vec<_>>().join(",")).unwrap_or_default());
+                println!(
+                    "{name} t {t:5.2} cmd x {:6.0} z {:6.0}: overlap {here:.2} mm ({what}) blocked {} rock {}",
+                    c[0],
+                    c[2],
+                    step["result"]["blocked"],
+                    step["result"]["drives"]
+                        .as_array()
+                        .map(|d| d
+                            .iter()
+                            .filter(|x| x["joint"].as_str().is_some_and(|j| j.contains("Rock")))
+                            .map(|x| format!("{:.2}", x["value"].as_f64().unwrap_or(0.0)))
+                            .collect::<Vec<_>>()
+                            .join(","))
+                        .unwrap_or_default()
+                );
             }
-            if std::env::var("PHYSCLEAR_WALLE").is_ok() && step["result"]["drives"].as_array().is_some_and(|d| d.iter().any(|x| x["joint"] == "Tank T2 Rock Ry" && x["value"].as_f64().unwrap_or(0.0).abs() > 0.05)) {
+            if std::env::var("PHYSCLEAR_WALLE").is_ok()
+                && step["result"]["drives"]
+                    .as_array()
+                    .is_some_and(|d| d.iter().any(|x| x["joint"] == "Tank T2 Rock Ry" && x["value"].as_f64().unwrap_or(0.0).abs() > 0.05))
+            {
                 let m = run("inspect.measure", json!({}))?;
-                let ry = step["result"]["drives"].as_array().and_then(|d| d.iter().find(|x| x["joint"] == "Tank T2 Rock Ry")).map(|x| x["value"].as_f64().unwrap_or(0.0)).unwrap_or(0.0);
+                let ry = step["result"]["drives"]
+                    .as_array()
+                    .and_then(|d| d.iter().find(|x| x["joint"] == "Tank T2 Rock Ry"))
+                    .map(|x| x["value"].as_f64().unwrap_or(0.0))
+                    .unwrap_or(0.0);
                 if let Some(b) = m["result"]["bodies"].as_array().and_then(|a| a.iter().find(|b| b["name"] == "Body39")) {
-                    println!("WALLE t {t:.2} rockRy {ry:.3} deg: drawn wall E bbox x {:.1}..{:.1} z {:.1}..{:.1}", b["bbox"]["min"][0].as_f64().unwrap_or(0.0), b["bbox"]["max"][0].as_f64().unwrap_or(0.0), b["bbox"]["min"][2].as_f64().unwrap_or(0.0), b["bbox"]["max"][2].as_f64().unwrap_or(0.0));
+                    println!(
+                        "WALLE t {t:.2} rockRy {ry:.3} deg: drawn wall E bbox x {:.1}..{:.1} z {:.1}..{:.1}",
+                        b["bbox"]["min"][0].as_f64().unwrap_or(0.0),
+                        b["bbox"]["max"][0].as_f64().unwrap_or(0.0),
+                        b["bbox"]["min"][2].as_f64().unwrap_or(0.0),
+                        b["bbox"]["max"][2].as_f64().unwrap_or(0.0)
+                    );
                 }
             }
             for x in step["result"]["drives"].as_array().into_iter().flatten().filter(|x| x["joint"].as_str().is_some_and(|j| j.contains("Rock"))) {
@@ -171,7 +218,7 @@ fn handover_keys(h: f64) -> Vec<(f64, f64, f64, f64, f64)> {
 }
 
 fn handover(design: &Value, run: &mut dyn FnMut(&str, Value) -> Result<Value, String>) -> Result<(), String> {
-    use ittoot_bridge::physics::{hook_axes, Physics};
+    use ittoot_bridge::physics::{Physics, hook_axes};
     use ittoot_bridge::runner::{Inputs, Runner};
     let hooks = hook_axes(design);
     let (Some(a), Some(b)) = (hooks.first(), hooks.get(1)) else { return Err("the design has no second transporter".into()) };
@@ -182,7 +229,11 @@ fn handover(design: &Value, run: &mut dyn FnMut(&str, Value) -> Result<Value, St
         let j = joint(n);
         (x - j["origin"][0].as_f64().unwrap_or(0.0)) * if j["axis"][0].as_f64().unwrap_or(1.0) < 0.0 { -1.0 } else { 1.0 }
     };
-    let stand = design["geometry"]["stationX"].as_array().and_then(|st| st.iter().find(|s| s["role"] == "handover")).and_then(|s| s["x"].as_f64()).ok_or("the design has no hand-over station")?;
+    let stand = design["geometry"]["stationX"]
+        .as_array()
+        .and_then(|st| st.iter().find(|s| s["role"] == "handover"))
+        .and_then(|s| s["x"].as_f64())
+        .ok_or("the design has no hand-over station")?;
     let keys = handover_keys(stand);
     let at = |t: f64| -> [f64; 4] {
         for w in keys.windows(2) {
@@ -210,7 +261,8 @@ fn handover(design: &Value, run: &mut dyn FnMut(&str, Value) -> Result<Value, St
     };
     let step = |r: &mut Runner, t: f64, dt: f64| {
         let c = at(t);
-        let cmd: std::collections::BTreeMap<String, f64> = [(a.x.clone(), on_rail(&a.x, c[0])), (a.z.clone(), c[1]), (b.x.clone(), on_rail(&b.x, c[2])), (b.z.clone(), c[3])].into_iter().collect();
+        let cmd: std::collections::BTreeMap<String, f64> =
+            [(a.x.clone(), on_rail(&a.x, c[0])), (a.z.clone(), c[1]), (b.x.clone(), on_rail(&b.x, c[2])), (b.z.clone(), c[3])].into_iter().collect();
         let inp = Inputs { dt, axes: Some(axes.clone()), commanded: &cmd, live_joints: Some(&live), signal: &|_| None };
         r.step(&s, design, 1, &inp)
     };
@@ -236,7 +288,11 @@ fn handover(design: &Value, run: &mut dyn FnMut(&str, Value) -> Result<Value, St
     }
     faults.sort_by(|a, b| b.0.total_cmp(&a.0));
     println!("handover at x {stand:.0}: {} overlaps before anything moves", baseline.len());
-    println!("  (a) fitted on purpose: {} ({})", fitted.values().sum::<usize>(), fitted.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join("; "));
+    println!(
+        "  (a) fitted on purpose: {} ({})",
+        fitted.values().sum::<usize>(),
+        fitted.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join("; ")
+    );
     println!("  (b) faults: {}, the largest {:.2} mm", faults.len(), faults.first().map(|f| f.0).unwrap_or(0.0));
     for (d, w) in faults.iter().take(40) {
         println!("    {d:.2} mm {w}");
@@ -295,7 +351,9 @@ fn handover(design: &Value, run: &mut dyn FnMut(&str, Value) -> Result<Value, St
         worst = worst.max(here);
         t += dt;
     }
-    println!("A ran {a_min:.0}..{a_max:.0} mm, B {b_min:.0}..{b_max:.0} mm on the rail; closest {closest:.0} mm between their joints; B stopped by A: {b_stopped}");
+    println!(
+        "A ran {a_min:.0}..{a_max:.0} mm, B {b_min:.0}..{b_max:.0} mm on the rail; closest {closest:.0} mm between their joints; B stopped by A: {b_stopped}"
+    );
     println!("scene handover: worst overlap {worst:.2} mm over {bad} steps");
     let check = |name: &str, ok: bool| println!("{} {name}", if ok { "PASS" } else { "FAIL" });
     check("both transporters reached the hand-over stand", a_max >= stand - 1.0 && b_min <= stand + 1.0);
@@ -313,7 +371,11 @@ fn handover(design: &Value, run: &mut dyn FnMut(&str, Value) -> Result<Value, St
 fn crane_of(body: &str) -> Option<String> {
     let parts = ["bridge", "trolley", "hook", "swing pin", "jig", "hanger", "winch drum"];
     let w: Vec<&str> = body.split_whitespace().collect();
-    let (owner, rest) = if w.first() == Some(&"Transporter") && w.len() > 2 { (w[..2].join(" "), w[2..].join(" ")) } else { (w.first()?.to_string(), w[1..].join(" ")) };
+    let (owner, rest) = if w.first() == Some(&"Transporter") && w.len() > 2 {
+        (w[..2].join(" "), w[2..].join(" "))
+    } else {
+        (w.first()?.to_string(), w[1..].join(" "))
+    };
     parts.iter().any(|p| rest.starts_with(p)).then_some(owner)
 }
 
@@ -329,7 +391,11 @@ fn fitted_rule(a: &str, b: &str) -> Option<&'static str> {
     let mech = |n: &str| -> Option<String> {
         let parts = ["bridge", "trolley", "hook", "swing pin", "rope", "hoist line", "sag driver", "winch drum", "jig", "hanger"];
         let w: Vec<&str> = n.split_whitespace().collect();
-        let (owner, rest) = if w.first() == Some(&"Transporter") && w.len() > 2 { (w[..2].join(" "), w[2..].join(" ")) } else { (w.first()?.to_string(), w[1..].join(" ")) };
+        let (owner, rest) = if w.first() == Some(&"Transporter") && w.len() > 2 {
+            (w[..2].join(" "), w[2..].join(" "))
+        } else {
+            (w.first()?.to_string(), w[1..].join(" "))
+        };
         parts.iter().any(|p| rest.starts_with(p)).then_some(owner)
     };
     if mech(a).is_some() && mech(a) == mech(b) {

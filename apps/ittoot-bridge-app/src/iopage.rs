@@ -1,11 +1,11 @@
 //! The IO Builder page: read an IO table and a circuit diagram, check one against the other, name the
 //! signals, write an IO list for the PLC maker of your choice.
 
+use crate::App;
 use crate::iowork::{self, BuildInput, BuildOutput};
 use crate::theme::*;
 use crate::widgets::*;
 use crate::work::Job;
-use crate::App;
 use egui::{RichText, Ui};
 use ittoot_bridge::discover::Suggestion;
 use ittoot_io::export::{self, Format};
@@ -85,7 +85,15 @@ fn status_colour(s: Status) -> egui::Color32 {
 }
 
 const PREFIXES: [(&str, u8); 6] = [("none", 0), ("i / q", 1), ("ix / qx (iw / qw)", 2), ("di / do / ai / ao", 3), ("x", 4), ("custom", 5)];
-const POSTFIXES: [(&str, u8); 7] = [("none", 0), ("number (01, 02 ...) whole list", 1), ("number per station", 2), ("number per module", 3), ("area letter (A, B ...)", 4), ("address (20_3)", 5), ("custom", 6)];
+const POSTFIXES: [(&str, u8); 7] = [
+    ("none", 0),
+    ("number (01, 02 ...) whole list", 1),
+    ("number per station", 2),
+    ("number per module", 3),
+    ("area letter (A, B ...)", 4),
+    ("address (20_3)", 5),
+    ("custom", 6),
+];
 
 fn prefix_index(p: &Prefix) -> u8 {
     match p {
@@ -135,7 +143,10 @@ impl App {
         for f in &self.settings.document_folders {
             for p in ittoot_bridge::table::files_under(std::path::Path::new(f)).into_iter().take(4000) {
                 if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-                    v.push(Suggestion { value: p.display().to_string(), detail: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() });
+                    v.push(Suggestion {
+                        value: p.display().to_string(),
+                        detail: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    });
                 }
             }
         }
@@ -153,7 +164,12 @@ impl App {
             self.io.job = None;
             match r {
                 Ok(out) => {
-                    self.io.summary = format!("{} channels read; {} drawing sheets looked at, {} show IO addresses", out.points.len(), out.sheets_read, out.sheets_with_addresses);
+                    self.io.summary = format!(
+                        "{} channels read; {} drawing sheets looked at, {} show IO addresses",
+                        out.points.len(),
+                        out.sheets_read,
+                        out.sheets_with_addresses
+                    );
                     self.io.points = out.points;
                     self.io.notes = out.notes;
                     self.io.selected = None;
@@ -169,10 +185,24 @@ impl App {
             ui.label(RichText::new("Sources").strong());
             egui::Grid::new("io-src").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("IO table (PDF)");
-                sources_changed |= search_box(ui, ui.make_persistent_id("io-table"), &mut self.io.table_pdf, &self.io.suggestions, 760.0, "Pick or paste the IO table PDF");
+                sources_changed |= search_box(
+                    ui,
+                    ui.make_persistent_id("io-table"),
+                    &mut self.io.table_pdf,
+                    &self.io.suggestions,
+                    760.0,
+                    "Pick or paste the IO table PDF",
+                );
                 ui.end_row();
                 ui.label("Circuit diagram (PDF)");
-                sources_changed |= search_box(ui, ui.make_persistent_id("io-drawing"), &mut self.io.drawing_pdf, &self.io.suggestions, 760.0, "Pick or paste the electrical drawing PDF");
+                sources_changed |= search_box(
+                    ui,
+                    ui.make_persistent_id("io-drawing"),
+                    &mut self.io.drawing_pdf,
+                    &self.io.suggestions,
+                    760.0,
+                    "Pick or paste the electrical drawing PDF",
+                );
                 ui.end_row();
                 ui.label("Drawing pages");
                 ui.horizontal(|ui| {
@@ -208,7 +238,12 @@ impl App {
                     a.trim().parse().ok().zip(b.trim().parse().ok())
                 }
             };
-            let input = BuildInput { table_pdf: self.io.table_pdf.clone(), drawing_pdf: self.io.drawing_pdf.clone(), drawing_pages: range, deep: self.io.deep };
+            let input = BuildInput {
+                table_pdf: self.io.table_pdf.clone(),
+                drawing_pdf: self.io.drawing_pdf.clone(),
+                drawing_pages: range,
+                deep: self.io.deep,
+            };
             let progress = self.io.progress.clone();
             self.io.summary.clear();
             self.io.job = Some(Job::spawn(move || {
@@ -233,12 +268,16 @@ impl App {
                 });
                 ui.label("Prefix");
                 let mut pi = prefix_index(&self.io.opts.prefix);
-                egui::ComboBox::from_id_salt("io-prefix").selected_text(PREFIXES.iter().find(|(_, i)| *i == pi).map(|(l, _)| *l).unwrap_or("none")).show_ui(ui, |ui| {
-                    for (l, i) in PREFIXES {
-                        changed |= ui.selectable_value(&mut pi, i, l).changed();
-                    }
-                });
-                if pi != prefix_index(&self.io.opts.prefix) || (pi == 5 && matches!(&self.io.opts.prefix, Prefix::Custom(t) if *t != self.io.custom_prefix)) {
+                egui::ComboBox::from_id_salt("io-prefix")
+                    .selected_text(PREFIXES.iter().find(|(_, i)| *i == pi).map(|(l, _)| *l).unwrap_or("none"))
+                    .show_ui(ui, |ui| {
+                        for (l, i) in PREFIXES {
+                            changed |= ui.selectable_value(&mut pi, i, l).changed();
+                        }
+                    });
+                if pi != prefix_index(&self.io.opts.prefix)
+                    || (pi == 5 && matches!(&self.io.opts.prefix, Prefix::Custom(t) if *t != self.io.custom_prefix))
+                {
                     self.io.opts.prefix = match pi {
                         1 => Prefix::IQ,
                         2 => Prefix::IecX,
@@ -256,11 +295,13 @@ impl App {
                     ui.label(format!("Postfix {n}"));
                     let cur = if n == 1 { postfix_index(&self.io.opts.postfix1) } else { postfix_index(&self.io.opts.postfix2) };
                     let mut pi = cur;
-                    egui::ComboBox::from_id_salt(("io-post", n)).selected_text(POSTFIXES.iter().find(|(_, i)| *i == pi).map(|(l, _)| *l).unwrap_or("none")).show_ui(ui, |ui| {
-                        for (l, i) in POSTFIXES {
-                            changed |= ui.selectable_value(&mut pi, i, l).changed();
-                        }
-                    });
+                    egui::ComboBox::from_id_salt(("io-post", n))
+                        .selected_text(POSTFIXES.iter().find(|(_, i)| *i == pi).map(|(l, _)| *l).unwrap_or("none"))
+                        .show_ui(ui, |ui| {
+                            for (l, i) in POSTFIXES {
+                                changed |= ui.selectable_value(&mut pi, i, l).changed();
+                            }
+                        });
                     if pi == 6 {
                         changed |= ui.add_sized([60.0, 24.0], egui::TextEdit::singleline(&mut self.io.custom_post)).changed();
                     }
@@ -296,7 +337,10 @@ impl App {
     }
 
     fn io_table(&mut self, ui: &mut Ui) {
-        let counts: Vec<(Status, usize)> = [Status::Confirmed, Status::TableOnly, Status::DrawingOnly, Status::Differs, Status::Spare].into_iter().map(|s| (s, self.io.points.iter().filter(|p| p.status == s).count())).collect();
+        let counts: Vec<(Status, usize)> = [Status::Confirmed, Status::TableOnly, Status::DrawingOnly, Status::Differs, Status::Spare]
+            .into_iter()
+            .map(|s| (s, self.io.points.iter().filter(|p| p.status == s).count()))
+            .collect();
         ui.horizontal(|ui| {
             ui.label("Show");
             if ui.selectable_label(self.io.only.is_none(), format!("all {}", self.io.points.len())).clicked() {
@@ -321,12 +365,26 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, p)| self.io.only.is_none_or(|s| p.status == s))
-            .filter(|(_, p)| f.is_empty() || format!("{} {} {} {} {}", p.address.siemens(), p.final_name(), p.description, p.drawing_label, p.station).to_ascii_lowercase().contains(&f))
+            .filter(|(_, p)| {
+                f.is_empty()
+                    || format!("{} {} {} {} {}", p.address.siemens(), p.final_name(), p.description, p.drawing_label, p.station)
+                        .to_ascii_lowercase()
+                        .contains(&f)
+            })
             .map(|(i, _)| i)
             .collect();
         panel(ui, |ui| {
             ui.horizontal(|ui| {
-                for (h, w) in [("Station", 130.0), ("Address", 62.0), ("Module", 66.0), ("Pin", 28.0), ("IO table says", 230.0), ("Drawing shows", 170.0), ("Name", 190.0), ("Status", 86.0)] {
+                for (h, w) in [
+                    ("Station", 130.0),
+                    ("Address", 62.0),
+                    ("Module", 66.0),
+                    ("Pin", 28.0),
+                    ("IO table says", 230.0),
+                    ("Drawing shows", 170.0),
+                    ("Name", 190.0),
+                    ("Status", 86.0),
+                ] {
                     ui.add_sized([w, 18.0], egui::Label::new(RichText::new(h).color(DIM).size(12.0).strong()));
                 }
             });
@@ -392,7 +450,10 @@ impl App {
             });
         }
         if !self.io.notes.is_empty() {
-            egui::CollapsingHeader::new(RichText::new(format!("{} reading notes (pages skipped, addresses worked out)", self.io.notes.len())).color(DIM)).show(ui, |ui| {
+            egui::CollapsingHeader::new(
+                RichText::new(format!("{} reading notes (pages skipped, addresses worked out)", self.io.notes.len())).color(DIM),
+            )
+            .show(ui, |ui| {
                 for n in &self.io.notes {
                     ui.label(RichText::new(n).color(DIM).size(11.0));
                 }
@@ -416,7 +477,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Save to");
                 if self.io.out_path.is_empty() {
-                    let name = self.io.points.iter().find(|p| !p.station.is_empty()).map(|_| "io_list".to_string()).unwrap_or_else(|| "io_list".into());
+                    let name =
+                        self.io.points.iter().find(|p| !p.station.is_empty()).map(|_| "io_list".to_string()).unwrap_or_else(|| "io_list".into());
                     self.io.out_path = crate::data_dir().join("io").join(name).display().to_string();
                 }
                 ui.add_sized([560.0, 24.0], egui::TextEdit::singleline(&mut self.io.out_path));
@@ -461,7 +523,10 @@ impl App {
                     };
                 }
                 if ui.button("Load and apply").clicked() {
-                    self.io.export_msg = match std::fs::read_to_string(&self.io.edits_path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Vec<ittoot_io::Edit>>(&t).map_err(|e| e.to_string())) {
+                    self.io.export_msg = match std::fs::read_to_string(&self.io.edits_path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|t| serde_json::from_str::<Vec<ittoot_io::Edit>>(&t).map_err(|e| e.to_string()))
+                    {
                         Ok(edits) => {
                             let n = ittoot_io::apply_edits(&mut self.io.points, &edits);
                             self.io.edits = edits;

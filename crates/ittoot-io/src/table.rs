@@ -7,7 +7,7 @@
 //! the whole page at once.
 
 use crate::bitmap::Bitmap;
-use crate::grid::{find_tables, horizontal_lines, vertical_lines, TableGrid};
+use crate::grid::{TableGrid, find_tables, horizontal_lines, vertical_lines};
 use crate::model::{Address, IoKind, IoPoint, Source, Status};
 use crate::ocr::Ocr;
 
@@ -198,7 +198,14 @@ fn kind_of(header: &str) -> Option<IoKind> {
     let h = header.to_ascii_uppercase();
     // the second block of the part number says what the module is (4BD01 DI, 4BD02 DO, 4JB51 RTD in, 4FB01 AO), read through OCR's O/0 and 1/I/L confusions
     for tok in h.split_whitespace() {
-        let n: String = tok.chars().map(|c| match c { 'O' => '0', 'L' | 'I' => '1', c => c }).collect();
+        let n: String = tok
+            .chars()
+            .map(|c| match c {
+                'O' => '0',
+                'L' | 'I' => '1',
+                c => c,
+            })
+            .collect();
         if n.contains("4BD01") {
             return Some(IoKind::DigitalIn);
         }
@@ -309,7 +316,11 @@ fn infer_addresses(mods: &mut [ModuleRead], notes: &mut Vec<String>) {
             if let (Some(v), Some(m)) = (prev.or(next), mods.get_mut(i)) {
                 m.first_byte = v;
                 m.inferred = false;
-                m.name = if class.1 { format!("{}{}-{}", if m.kind.is_input() { "I" } else { "Q" }, v, v + 3) } else { format!("{}{}", if m.kind.is_input() { "I" } else { "Q" }, v) };
+                m.name = if class.1 {
+                    format!("{}{}-{}", if m.kind.is_input() { "I" } else { "Q" }, v, v + 3)
+                } else {
+                    format!("{}{}", if m.kind.is_input() { "I" } else { "Q" }, v)
+                };
                 notes.push(format!("module {} (address worked out from its neighbours)", m.name));
             }
         }
@@ -390,7 +401,8 @@ fn read_table(bm: &Bitmap, ocr: &dyn Ocr, t: &TableGrid, modules: &mut Vec<Modul
         };
         let mut name = head.first().cloned().unwrap_or_default().replace(' ', "");
         if !looks_like_name(&name)
-            && let Some(r) = header_text.split_whitespace().find(|t| looks_like_name(t) && t.contains('-') && t.chars().filter(char::is_ascii_digit).count() >= 6)
+            && let Some(r) =
+                header_text.split_whitespace().find(|t| looks_like_name(t) && t.contains('-') && t.chars().filter(char::is_ascii_digit).count() >= 6)
         {
             name = r.to_string();
         }
@@ -420,7 +432,16 @@ fn read_table(bm: &Bitmap, ocr: &dyn Ocr, t: &TableGrid, modules: &mut Vec<Modul
                 rows.push(cell_variants(bm, ocr, x0, pair.first().copied().unwrap_or(0), x1, pair.get(1).copied().unwrap_or(0)));
             }
         }
-        modules.push(ModuleRead { name, standalone: t.xs.len() <= 4, inferred: first.is_none(), part_no: part_number(&header_text), kind, channels: channel_count(&header_text, kind), first_byte: first.unwrap_or(0), rows });
+        modules.push(ModuleRead {
+            name,
+            standalone: t.xs.len() <= 4,
+            inferred: first.is_none(),
+            part_no: part_number(&header_text),
+            kind,
+            channels: channel_count(&header_text, kind),
+            first_byte: first.unwrap_or(0),
+            rows,
+        });
     }
 }
 
@@ -462,7 +483,8 @@ fn station_of(bm: &Bitmap, ocr: &dyn Ocr) -> String {
 pub fn points_from(page: &PageRead, doc: &str, page_no: u32) -> Vec<IoPoint> {
     let mut out = Vec::new();
     // a station name that could not be read in full is tied to its page so the pages stay apart
-    let station = if page.station.trim().len() < 6 { format!("{} (page {page_no})", page.station.trim()).trim().to_string() } else { page.station.clone() };
+    let station =
+        if page.station.trim().len() < 6 { format!("{} (page {page_no})", page.station.trim()).trim().to_string() } else { page.station.clone() };
     let page = &PageRead { station, modules: page.modules.clone(), notes: Vec::new() };
     for m in &page.modules {
         let src = |text: &str| Source { doc: doc.to_string(), page: page_no, text: text.to_string() };
@@ -489,7 +511,13 @@ pub fn points_from(page: &PageRead, doc: &str, page_no: u32) -> Vec<IoPoint> {
             continue;
         }
         // which table row holds each channel, and the terminal printed in that row
-        let rows: Vec<usize> = if m.channels >= 8 { (0..8).collect() } else if m.standalone { vec![0, 4, 1, 5] } else { vec![0, 1, 4, 5] };
+        let rows: Vec<usize> = if m.channels >= 8 {
+            (0..8).collect()
+        } else if m.standalone {
+            vec![0, 4, 1, 5]
+        } else {
+            vec![0, 1, 4, 5]
+        };
         for (ch, row) in rows.iter().take(usize::from(m.channels)).enumerate() {
             let raw = m.rows.get(*row).and_then(|c| c.first()).cloned().unwrap_or_default();
             let pin = if m.standalone { [1usize, 5, 3, 4, 2, 6, 7, 8].get(*row).copied().unwrap_or(*row + 1) } else { *row + 1 };
@@ -552,7 +580,16 @@ mod tests {
 
     #[test]
     fn modules_with_unread_addresses_take_their_neighbours() {
-        let m = |name: &str, byte: u32, inferred: bool| ModuleRead { name: name.into(), inferred, standalone: false, part_no: String::new(), kind: IoKind::DigitalIn, channels: 4, first_byte: byte, rows: Vec::new() };
+        let m = |name: &str, byte: u32, inferred: bool| ModuleRead {
+            name: name.into(),
+            inferred,
+            standalone: false,
+            part_no: String::new(),
+            kind: IoKind::DigitalIn,
+            channels: 4,
+            first_byte: byte,
+            rows: Vec::new(),
+        };
         let mut mods = vec![m("I30", 30, false), m("IJI", 0, true), m("I32", 32, false)];
         let mut notes = Vec::new();
         infer_addresses(&mut mods, &mut notes);
@@ -564,7 +601,16 @@ mod tests {
         let mut page = PageRead {
             station: "T".into(),
             notes: Vec::new(),
-            modules: vec![ModuleRead { name: "I20".into(), inferred: false, standalone: false, part_no: String::new(), kind: IoKind::DigitalIn, channels: 4, first_byte: 20, rows: vec![vec!["SB-UP-A".into(), "SB-UP-A".into(), "SD-BW-A".into()], vec!["".into(), "j".into(), "".into()]] }],
+            modules: vec![ModuleRead {
+                name: "I20".into(),
+                inferred: false,
+                standalone: false,
+                part_no: String::new(),
+                kind: IoKind::DigitalIn,
+                channels: 4,
+                first_byte: 20,
+                rows: vec![vec!["SB-UP-A".into(), "SB-UP-A".into(), "SD-BW-A".into()], vec!["".into(), "j".into(), "".into()]],
+            }],
         };
         page.resolve(&Vocab::default());
         let rows: Vec<&str> = page.modules.iter().flat_map(|m| m.rows.iter().filter_map(|r| r.first().map(String::as_str))).collect();

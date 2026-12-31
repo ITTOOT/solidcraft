@@ -47,7 +47,8 @@ pub fn similarity(a: &str, b: &str) -> f32 {
 pub fn against_drawing(points: &mut Vec<IoPoint>, sheets: &[Sheet], doc: &str) {
     let mut seen: HashSet<Address> = HashSet::new();
     for p in points.iter_mut() {
-        let hits: Vec<(&Sheet, &crate::sheet::Mention)> = sheets.iter().flat_map(|s| s.mentions.iter().map(move |m| (s, m))).filter(|(_, m)| m.address == p.address).collect();
+        let hits: Vec<(&Sheet, &crate::sheet::Mention)> =
+            sheets.iter().flat_map(|s| s.mentions.iter().map(move |m| (s, m))).filter(|(_, m)| m.address == p.address).collect();
         if hits.is_empty() {
             if p.status != Status::Spare {
                 p.notes.push("the circuit diagram was not seen to show this address".into());
@@ -70,7 +71,8 @@ pub fn against_drawing(points: &mut Vec<IoPoint>, sheets: &[Sheet], doc: &str) {
             p.sources.push(Source { doc: doc.to_string(), page: s.page, text: format!("{} at ({}, {}): {}", m.raw, m.x, m.y, m.tags.join(", ")) });
         }
         let pages: Vec<String> = hits.iter().map(|(s, _)| s.page.to_string()).collect::<HashSet<_>>().into_iter().collect();
-        let sheet_names: Vec<String> = hits.iter().filter(|(s, _)| !s.title.is_empty()).map(|(s, _)| s.title.clone()).collect::<HashSet<_>>().into_iter().collect();
+        let sheet_names: Vec<String> =
+            hits.iter().filter(|(s, _)| !s.title.is_empty()).map(|(s, _)| s.title.clone()).collect::<HashSet<_>>().into_iter().collect();
         if p.status == Status::Spare {
             p.status = Status::DrawingOnly;
             p.drawing_label = all_tags.iter().take(3).cloned().collect::<Vec<_>>().join(" / ");
@@ -86,7 +88,11 @@ pub fn against_drawing(points: &mut Vec<IoPoint>, sheets: &[Sheet], doc: &str) {
             _ => {
                 p.status = Status::Differs;
                 p.drawing_label = all_tags.iter().take(4).cloned().collect::<Vec<_>>().join(" / ");
-                p.notes.push(format!("the diagram shows this address on sheet {} with: {}", pages.join(", "), if all_tags.is_empty() { "no readable tag".into() } else { all_tags.join(", ") }));
+                p.notes.push(format!(
+                    "the diagram shows this address on sheet {} with: {}",
+                    pages.join(", "),
+                    if all_tags.is_empty() { "no readable tag".into() } else { all_tags.join(", ") }
+                ));
             }
         }
     }
@@ -167,7 +173,10 @@ pub fn within_table(points: &mut [IoPoint]) {
             if let (Some(a), Some(b)) = (w.first(), w.get(1))
                 && b - a > 1
             {
-                for p in points.iter_mut().filter(|p| p.station == station && p.address.byte == *b && p.address.kind == IoKind::DigitalIn && p.address.bit == 0) {
+                for p in points
+                    .iter_mut()
+                    .filter(|p| p.station == station && p.address.byte == *b && p.address.kind == IoKind::DigitalIn && p.address.bit == 0)
+                {
                     p.notes.push(format!("no input module read between I{a} and I{b}: missing from the table, or not read"));
                 }
             }
@@ -219,7 +228,16 @@ fn twins(points: &mut [IoPoint]) {
                 if let (Some(p), Some(q)) = (points.get(*x), points.get(*y)) {
                     let (sa, sb) = (strip(&p.description, a), strip(&q.description, b));
                     if sa != sb && similarity(&sa, &sb) < 0.9 {
-                        let msg = |this: &IoPoint, other: &IoPoint| format!("{} says '{}' here but {} ({}) says '{}'", this.station, this.description, other.station, other.address.siemens(), other.description);
+                        let msg = |this: &IoPoint, other: &IoPoint| {
+                            format!(
+                                "{} says '{}' here but {} ({}) says '{}'",
+                                this.station,
+                                this.description,
+                                other.station,
+                                other.address.siemens(),
+                                other.description
+                            )
+                        };
                         notes.push((*x, msg(p, q)));
                         notes.push((*y, msg(q, p)));
                     }

@@ -26,8 +26,10 @@ fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let dir = args.get(1).ok_or("usage: physlive <design folder> <opc.tcp://ip:4840>")?;
     let url = args.get(2).ok_or("no endpoint")?;
-    let design: Json = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let joints: Vec<String> = design["geometry"]["joints"].as_array().into_iter().flatten().filter_map(|j| j["name"].as_str().map(String::from)).collect();
+    let design: Json =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let joints: Vec<String> =
+        design["geometry"]["joints"].as_array().into_iter().flatten().filter_map(|j| j["name"].as_str().map(String::from)).collect();
     let pki = std::env::temp_dir().join("ittoot-opcua-physlive-pki");
     let mut plc = OpcUaDriver::new(OpcUaConfig::new(url.clone(), pki)).map_err(|e| e.to_string())?;
     plc.connect().map_err(|e| e.to_string())?;

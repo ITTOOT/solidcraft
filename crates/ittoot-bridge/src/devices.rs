@@ -11,9 +11,9 @@
 //! is not (the simulated machine, or a PLC that does not publish the bit), so the picture always works.
 
 use crate::driver::Value;
-use crate::infer::{words, SensorPoint, StationPoint};
-use crate::model::{Body, ModelPlan, Part, GIRDER_WIDTH, STATION_DEFAULT_WIDTH, STATION_HEIGHT};
-use serde_json::{json, Value as Json};
+use crate::infer::{SensorPoint, StationPoint, words};
+use crate::model::{Body, GIRDER_WIDTH, ModelPlan, Part, STATION_DEFAULT_WIDTH, STATION_HEIGHT};
+use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 
 pub const MOTOR: [u8; 3] = [245, 124, 0];
@@ -173,7 +173,18 @@ pub fn add_devices(plan: &mut ModelPlan, sensors: &[SensorPoint], stations: &[St
     let mut put = |part: &str, name: &str, corner: [f64; 3], size: [f64; 3]| {
         extra.push((part.to_string(), Body { name: name.to_string(), corner, size }));
     };
-    let dev = |name: &str, kind: Kind, part: &str, axis: Option<i64>| Device { name: name.into(), kind, part: part.into(), body: name.into(), axis, limit: None, trigger: None, station: None, key: None, fault_key: None };
+    let dev = |name: &str, kind: Kind, part: &str, axis: Option<i64>| Device {
+        name: name.into(),
+        kind,
+        part: part.into(),
+        body: name.into(),
+        axis,
+        limit: None,
+        trigger: None,
+        station: None,
+        key: None,
+        fault_key: None,
+    };
 
     // motors: X at the south end of the bridge, Y and Z beside the trolley
     let m = MOTOR_SIZE;
@@ -205,7 +216,9 @@ pub fn add_devices(plan: &mut ModelPlan, sensors: &[SensorPoint], stations: &[St
                 _ => continue,
             },
             2 => match (&trolley, &trolley_body, trolley_bottom) {
-                (Some(t), Some(tb), Some(tbot)) => (t.clone(), [tb.corner[0] + tb.size[0] / 2.0 - s / 2.0, tb.corner[1] + tb.size[1] + 40.0, tbot - jmap('Z', sp.pos) - s / 2.0]),
+                (Some(t), Some(tb), Some(tbot)) => {
+                    (t.clone(), [tb.corner[0] + tb.size[0] / 2.0 - s / 2.0, tb.corner[1] + tb.size[1] + 40.0, tbot - jmap('Z', sp.pos) - s / 2.0])
+                }
                 _ => continue,
             },
             _ => continue,
@@ -218,7 +231,11 @@ pub fn add_devices(plan: &mut ModelPlan, sensors: &[SensorPoint], stations: &[St
     for (n, st) in stations.iter().enumerate() {
         let Some(y) = st.y else { continue };
         let w = st.width.unwrap_or(STATION_DEFAULT_WIDTH);
-        let label = if stations.iter().filter(|o| o.name == st.name).count() == 1 && !st.name.trim().is_empty() { st.name.clone() } else { format!("Station {}", n + 1) };
+        let label = if stations.iter().filter(|o| o.name == st.name).count() == 1 && !st.name.trim().is_empty() {
+            st.name.clone()
+        } else {
+            format!("Station {}", n + 1)
+        };
         let name = format!("At {label}");
         let (part, corner) = if is_design {
             match &rail_n {
@@ -243,10 +260,30 @@ pub fn add_devices(plan: &mut ModelPlan, sensors: &[SensorPoint], stations: &[St
         }
         seen.push(base.clone());
         let group: Vec<&&str> = peripheral_keys.iter().filter(|x| x.starts_with(&base)).collect();
-        let fault_key = group.iter().find(|x| words(x).iter().any(|w| matches!(w.as_str(), "fault" | "error" | "alarm" | "failed"))).map(|x| x.to_string());
+        let fault_key =
+            group.iter().find(|x| words(x).iter().any(|w| matches!(w.as_str(), "fault" | "error" | "alarm" | "failed"))).map(|x| x.to_string());
         let key = group
             .iter()
-            .find(|x| Some(x.to_string()) != fault_key && words(x).iter().any(|w| matches!(w.as_str(), "busy" | "active" | "running" | "printing" | "capturing" | "scanning" | "triggered" | "ready" | "ok" | "online" | "status" | "done")))
+            .find(|x| {
+                Some(x.to_string()) != fault_key
+                    && words(x).iter().any(|w| {
+                        matches!(
+                            w.as_str(),
+                            "busy"
+                                | "active"
+                                | "running"
+                                | "printing"
+                                | "capturing"
+                                | "scanning"
+                                | "triggered"
+                                | "ready"
+                                | "ok"
+                                | "online"
+                                | "status"
+                                | "done"
+                        )
+                    })
+            })
             .map(|x| x.to_string());
         let i = devices.iter().filter(|d| matches!(d.kind, Kind::Camera | Kind::Printer | Kind::Scanner)).count() as f64;
         let short = base.rsplit('.').next().unwrap_or(&base).to_string();
@@ -263,7 +300,15 @@ pub fn add_devices(plan: &mut ModelPlan, sensors: &[SensorPoint], stations: &[St
         }
     }
     if devices.iter().any(|d| d.kind == Kind::Motor) {
-        plan.notes.push(format!("{} devices added: motors, limit sensors, station sensors{}; each has its own colour and shows its state (see the Devices table).", devices.len(), if devices.iter().any(|d| matches!(d.kind, Kind::Camera | Kind::Printer | Kind::Scanner)) { " and peripherals" } else { "; no camera, printer or scanner signals were found in the data" }));
+        plan.notes.push(format!(
+            "{} devices added: motors, limit sensors, station sensors{}; each has its own colour and shows its state (see the Devices table).",
+            devices.len(),
+            if devices.iter().any(|d| matches!(d.kind, Kind::Camera | Kind::Printer | Kind::Scanner)) {
+                " and peripherals"
+            } else {
+                "; no camera, printer or scanner signals were found in the data"
+            }
+        ));
     }
     plan.devices = devices;
 }
@@ -295,7 +340,11 @@ pub fn find_key(keys: &[String], axis: i64, must: &[&str], lows: usize, highs: u
             let has = |s: &str| w.iter().any(|x| x == s);
             let count = |s: &str| w.iter().filter(|x| x.as_str() == s).count();
             let by_row = w.windows(2).any(|p| (p[0] == "axes" || p[0] == "axis" || p[0] == "drives") && p[1].parse::<i64>().ok() == Some(axis));
-            by_row && must.iter().all(|m| has(m)) && count("low") == lows && count("high") == highs && !["cmd", "hmi", "set", "setpoint", "config", "settings", "use"].iter().any(|b| has(b))
+            by_row
+                && must.iter().all(|m| has(m))
+                && count("low") == lows
+                && count("high") == highs
+                && !["cmd", "hmi", "set", "setpoint", "config", "settings", "use"].iter().any(|b| has(b))
         })
         .collect();
     found.sort();
@@ -499,14 +548,18 @@ pub fn colour_commands(plan: &ModelPlan, shades: &[Shade]) -> Vec<Json> {
     for (body, c, look) in mesh_colours(plan, shades) {
         match look {
             // the mesh's own look comes back with its finish (a plain colour would lose the metal)
-            Some(l) => match own.iter_mut().find(|(k, _)| k.rgb == l.rgb && k.opacity == l.opacity && k.metallic == l.metallic && k.roughness == l.roughness) {
-                Some((_, v)) => v.push(body),
-                None => own.push((l, vec![body])),
-            },
+            Some(l) => {
+                match own.iter_mut().find(|(k, _)| k.rgb == l.rgb && k.opacity == l.opacity && k.metallic == l.metallic && k.roughness == l.roughness)
+                {
+                    Some((_, v)) => v.push(body),
+                    None => own.push((l, vec![body])),
+                }
+            }
             None => add(c, body),
         }
     }
-    let mut out: Vec<Json> = by.into_iter().map(|(c, bodies)| json!({"command":"appearance.assign","params":{"bodies":bodies,"color":hex(c)}})).collect();
+    let mut out: Vec<Json> =
+        by.into_iter().map(|(c, bodies)| json!({"command":"appearance.assign","params":{"bodies":bodies,"color":hex(c)}})).collect();
     for (l, bodies) in own {
         let mut params = json!({"bodies": bodies, "color": hex(l.rgb), "opacity": l.opacity});
         if l.opacity >= 1.0 {
@@ -540,7 +593,7 @@ pub fn device_keys(plan: &ModelPlan, keys: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infer::{infer, sensor_points, station_points, Record};
+    use crate::infer::{Record, infer, sensor_points, station_points};
     use crate::model::plan;
     use std::collections::BTreeMap;
 
@@ -552,10 +605,18 @@ mod tests {
         let mut recs = Vec::new();
         for (axis, hi) in [(0, 11900.0), (1, 5900.0), (2, 2900.0)] {
             for (i, (n, p)) in [("LIM_LOW_LOW", 20.0), ("LIM_HIGH_HIGH", hi + 80.0)].into_iter().enumerate() {
-                recs.push(rec("rows", axis * 2 + i, &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())]));
+                recs.push(rec(
+                    "rows",
+                    axis * 2 + i,
+                    &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())],
+                ));
             }
         }
-        recs.push(rec("stations", 0, &[("name", "'Station 1'"), ("x", "2000.0"), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")]));
+        recs.push(rec(
+            "stations",
+            0,
+            &[("name", "'Station 1'"), ("x", "2000.0"), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")],
+        ));
         let st = station_points(&recs);
         let inf = infer(&recs, &BTreeMap::new());
         let mut p = plan(&inf, &st, &[("Gantry".to_string(), vec!['X', 'Y']), ("Hoist".to_string(), vec!['Z'])]).unwrap();
@@ -640,7 +701,12 @@ mod tests {
         let s = shades(&p, &motion(&pos, &speed, &HashMap::new(), &[]));
         assert_eq!(s.iter().find(|x| x.kind == Kind::Camera).unwrap().rgb, CAMERA);
         assert_eq!(s.iter().find(|x| x.kind == Kind::Printer).unwrap().rgb, PRINTER);
-        let live: HashMap<String, Value> = [("P.camera_01.busy".to_string(), Value::Bool(true)), ("P.printer_01.error".to_string(), Value::Bool(true)), ("P.printer_01.printing".to_string(), Value::Bool(false))].into();
+        let live: HashMap<String, Value> = [
+            ("P.camera_01.busy".to_string(), Value::Bool(true)),
+            ("P.printer_01.error".to_string(), Value::Bool(true)),
+            ("P.printer_01.printing".to_string(), Value::Bool(false)),
+        ]
+        .into();
         let s = shades(&p, &motion(&pos, &speed, &live, &[]));
         assert_eq!(s.iter().find(|x| x.kind == Kind::Camera).unwrap().rgb, MOVING_GREEN);
         assert_eq!(s.iter().find(|x| x.kind == Kind::Printer).unwrap().rgb, OFF_RED);
@@ -667,7 +733,11 @@ mod tests {
 
     #[test]
     fn plc_limit_bit_is_found_by_its_words() {
-        let keys: Vec<String> = ["T.axes[0].limit.lowLow", "T.axes[0].limit.low", "T.axes[0].limit.high", "T.axes[0].limit.highHigh", "T.axes[1].limit.high"].iter().map(|s| s.to_string()).collect();
+        let keys: Vec<String> =
+            ["T.axes[0].limit.lowLow", "T.axes[0].limit.low", "T.axes[0].limit.high", "T.axes[0].limit.highHigh", "T.axes[1].limit.high"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
         assert_eq!(find_key(&keys, 0, &["limit"], 2, 0).as_deref(), Some("T.axes[0].limit.lowLow"));
         assert_eq!(find_key(&keys, 0, &["limit"], 0, 2).as_deref(), Some("T.axes[0].limit.highHigh"));
         assert_eq!(find_key(&keys, 0, &["limit"], 0, 1).as_deref(), Some("T.axes[0].limit.high"));

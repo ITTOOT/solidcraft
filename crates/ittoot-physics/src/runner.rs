@@ -6,7 +6,7 @@
 
 use crate::fluid::{self, Level, Supply};
 use crate::loads::{Line, LineOut};
-use crate::physics::{hook_axes, step_together, Outputs, Physics, World};
+use crate::physics::{Outputs, Physics, World, hook_axes, step_together};
 use crate::physio;
 use crate::plant::{Plant, PlantOut};
 use serde_json::Value as Json;
@@ -74,11 +74,7 @@ pub struct Runner {
 /// What the design calls a joint of the transporter whose hoist joint is `z`: "Hoist Z" belongs to the only transporter (no prefix), "Transporter A Z" to
 /// transporter A (prefix "Transporter A ").
 fn prefix_of(z: &str) -> String {
-    if z == "Hoist Z" {
-        String::new()
-    } else {
-        z.strip_suffix('Z').unwrap_or("").to_string()
-    }
+    if z == "Hoist Z" { String::new() } else { z.strip_suffix('Z').unwrap_or("").to_string() }
 }
 
 /// The names of the two sway joints that go with the hoist joint `z` ("Hoist Z" gives "Sway Rx", "Transporter A Z" gives "Transporter A Sway Rx").
@@ -237,7 +233,11 @@ impl Runner {
             s.rock = false;
             notes.push("no tank rock joints (the tanks are treated as bolted down)");
         }
-        self.message = if notes.is_empty() { String::new() } else { format!("Solidcraft's model has {}. Rebuild the model from the current design (Model page, Build) to get them.", notes.join(" and ")) };
+        self.message = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("Solidcraft's model has {}. Rebuild the model from the current design (Model page, Build) to get them.", notes.join(" and "))
+        };
         let rho = s.liquid_density;
         let mu = s.liquid_viscosity_mpas / 1000.0;
         let supply = fluid::supply(&s.flow, rho, mu);
@@ -322,7 +322,8 @@ impl Runner {
             }
         }
         // the liquid's surface in each tank
-        let level0: Vec<(String, f64)> = self.world.as_ref().map(|w| w.liquids.iter().map(|b| (b.name.clone(), b.level0)).collect()).unwrap_or_default();
+        let level0: Vec<(String, f64)> =
+            self.world.as_ref().map(|w| w.liquids.iter().map(|b| (b.name.clone(), b.level0)).collect()).unwrap_or_default();
         for (i, (name, l0)) in level0.iter().enumerate() {
             let joint = format!("{name} Level");
             let mm = self.levels.get(i).map(|l| l.mm).unwrap_or(*l0);
@@ -411,7 +412,11 @@ impl Runner {
             }
             self.drive(&mut res, joint, *v);
         }
-        self.message = if missing { "Solidcraft's model has no liquid surfaces yet. Build the design in Solidcraft from the Design page to get them.".to_string() } else { String::new() };
+        self.message = if missing {
+            "Solidcraft's model has no liquid surfaces yet. Build the design in Solidcraft from the Design page to get them.".to_string()
+        } else {
+            String::new()
+        };
         let p = &s.plc;
         for (tag, pct) in &out.pct {
             if !p.plant_level_key.trim().is_empty() {
@@ -469,7 +474,11 @@ impl Runner {
                 self.drive(&mut res, joint, v);
             }
         }
-        self.message = if missing { "Solidcraft's model has no carton joints yet. Build the design in Solidcraft from the Design page to get them.".to_string() } else { String::new() };
+        self.message = if missing {
+            "Solidcraft's model has no carton joints yet. Build the design in Solidcraft from the Design page to get them.".to_string()
+        } else {
+            String::new()
+        };
         if !s.plc.zone_pec_key.trim().is_empty() {
             for (id, on) in ids.iter().zip(&out.occupied) {
                 self.tell(&mut res, physio::key(&s.plc.zone_pec_key, id), WriteVal::Bool(*on), if *on { 1.0 } else { 0.0 }, 0.5);

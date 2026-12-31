@@ -23,7 +23,17 @@ pub struct Flow {
 
 impl Default for Flow {
     fn default() -> Self {
-        Flow { pipe_dn_mm: 50.0, pipe_length_m: 20.0, roughness_mm: 0.045, fittings_k: 8.0, pump_pressure_kpa: 250.0, inlet_open: 0.0, drain_dn_mm: 50.0, drain_open: 0.0, drain_cd: 0.62 }
+        Flow {
+            pipe_dn_mm: 50.0,
+            pipe_length_m: 20.0,
+            roughness_mm: 0.045,
+            fittings_k: 8.0,
+            pump_pressure_kpa: 250.0,
+            inlet_open: 0.0,
+            drain_dn_mm: 50.0,
+            drain_open: 0.0,
+            drain_cd: 0.62,
+        }
     }
 }
 

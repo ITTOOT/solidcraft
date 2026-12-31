@@ -123,10 +123,8 @@ pub fn read_sheet(page: u32, words: &[Word], page_w: i32, page_h: i32, known: &H
 /// (`(A36)`), cross-references (`69/1A`), terminal numbers and the grid labels are left out.
 fn column_tags(words: &[Word], at: &Word, page_h: i32) -> Vec<String> {
     let (cx, y) = (at.cx(), at.cy());
-    let mut strip: Vec<&Word> = words
-        .iter()
-        .filter(|w| (w.cx() - cx).abs() < 130 && w.cy() < page_h * 91 / 100 && w.cy() > page_h / 14 && !std::ptr::eq(*w, at))
-        .collect();
+    let mut strip: Vec<&Word> =
+        words.iter().filter(|w| (w.cx() - cx).abs() < 130 && w.cy() < page_h * 91 / 100 && w.cy() > page_h / 14 && !std::ptr::eq(*w, at)).collect();
     strip.sort_by_key(|w| (w.cy(), w.x));
     // a tag often wraps over two lines ("SB-" then "DN-A"): join a line ending in '-' with the next
     let mut tags: Vec<String> = Vec::new();
@@ -148,9 +146,7 @@ fn column_tags(words: &[Word], at: &Word, page_h: i32) -> Vec<String> {
         }
     }
     // the nearest first: tags are in sheet order, so put the ones closest to the address row first
-    tags.sort_by_key(|t| {
-        words.iter().find(|w| t.ends_with(w.text.trim())).map_or(i32::MAX, |w| (w.cy() - y).abs())
-    });
+    tags.sort_by_key(|t| words.iter().find(|w| t.ends_with(w.text.trim())).map_or(i32::MAX, |w| (w.cy() - y).abs()));
     tags
 }
 

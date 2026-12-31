@@ -5,6 +5,8 @@
 //! table page shows values and does not compute with them. Identifiers are quoted per engine, and a
 //! table is only read if it came from the server's own listing.
 
+// Native only: on wasm the crate compiles empty (see Cargo.toml).
+#![cfg(not(target_arch = "wasm32"))]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod mssql;
@@ -157,7 +159,10 @@ mod tests {
     #[test]
     fn page_queries() {
         let t = TableInfo { schema: "dbo".into(), name: "Alarms".into() };
-        assert_eq!(page_sql(Engine::SqlServer, &t, 100, 200), "SELECT * FROM [dbo].[Alarms] ORDER BY (SELECT NULL) OFFSET 200 ROWS FETCH NEXT 100 ROWS ONLY");
+        assert_eq!(
+            page_sql(Engine::SqlServer, &t, 100, 200),
+            "SELECT * FROM [dbo].[Alarms] ORDER BY (SELECT NULL) OFFSET 200 ROWS FETCH NEXT 100 ROWS ONLY"
+        );
         assert_eq!(page_sql(Engine::Postgres, &t, 10, 0), "SELECT * FROM \"dbo\".\"Alarms\" LIMIT 10 OFFSET 0");
         assert_eq!(page_sql(Engine::MySql, &TableInfo { schema: String::new(), name: "t".into() }, 1, 1), "SELECT * FROM `t` LIMIT 1 OFFSET 1");
     }

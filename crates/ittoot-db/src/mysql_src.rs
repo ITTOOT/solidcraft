@@ -1,7 +1,7 @@
-use crate::{page_sql, remote, require_listed, DbConfig, Engine, Grid, SqlSource, TableInfo};
+use crate::{DbConfig, Engine, Grid, SqlSource, TableInfo, page_sql, remote, require_listed};
 use ittoot_bridge::Result;
-use mysql::prelude::Queryable;
 use mysql::Value;
+use mysql::prelude::Queryable;
 
 pub struct My {
     conn: mysql::Conn,

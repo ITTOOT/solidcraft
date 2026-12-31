@@ -14,4 +14,4 @@ pub mod sheet;
 pub mod table;
 pub mod xref;
 
-pub use model::{apply_edits, Address, Edit, IoKind, IoPoint, IoSet, Source, Status};
+pub use model::{Address, Edit, IoKind, IoPoint, IoSet, Source, Status, apply_edits};

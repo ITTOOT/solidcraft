@@ -45,7 +45,9 @@ impl ModelStandard {
             ModelStandard::Basic => "Honest envelope: the right size and ports, one or two bodies per part. Fastest.",
             ModelStandard::Standard => "Recognisable: the main shapes (motor body, terminal box, shaft, feet; tank rim and legs).",
             ModelStandard::Detailed => "Real-looking: fins, flanges, bolts, louvres, nameplates. Many bodies.",
-            ModelStandard::CadImport => "A real mesh like FabKit's: the maker's or an open model where one exists, otherwise our own mesh made from the detailed recipe (smooth, truly rounded, any size). The other three are solid models.",
+            ModelStandard::CadImport => {
+                "A real mesh like FabKit's: the maker's or an open model where one exists, otherwise our own mesh made from the detailed recipe (smooth, truly rounded, any size). The other three are solid models."
+            }
         }
     }
 
@@ -96,7 +98,9 @@ impl ModelLook {
     pub fn what(self) -> &'static str {
         match self {
             ModelLook::Production => "What it will look like in production: real materials and finishes; only real lamps and sound rings change.",
-            ModelLook::Testing => "For testing: parts are also coloured by what they are doing (green running or open, grey stopped or closed, blue ready, orange moving, red only for a fault).",
+            ModelLook::Testing => {
+                "For testing: parts are also coloured by what they are doing (green running or open, grey stopped or closed, blue ready, orange moving, red only for a fault)."
+            }
         }
     }
     pub fn is_testing(self) -> bool {
@@ -161,7 +165,9 @@ impl LibrarySource {
     fn json(&self) -> serde_json::Value {
         match self.kind.as_str() {
             "git" => serde_json::json!({"id": self.id, "kind": "git", "url": self.path, "enabled": self.enabled}),
-            "site" => serde_json::json!({"id": self.id, "kind": "site", "url": self.path, "licence": self.licence, "mirror": self.mirror, "enabled": self.enabled}),
+            "site" => {
+                serde_json::json!({"id": self.id, "kind": "site", "url": self.path, "licence": self.licence, "mirror": self.mirror, "enabled": self.enabled})
+            }
             _ => serde_json::json!({"id": self.id, "kind": "local", "path": self.path, "enabled": self.enabled}),
         }
     }
@@ -193,13 +199,22 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 }
 
 fn read_shared_json(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
-    std::fs::read_to_string(standard_file(dir)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    std::fs::read_to_string(standard_file(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
 }
 
 fn write_shared_json(dir: &Path, m: serde_json::Map<String, serde_json::Value>) -> Result<()> {
     let text = serde_json::to_string_pretty(&serde_json::Value::Object(m)).map_err(|e| Error::Invalid(e.to_string()))?;
-    write_atomic(&standard_file(dir), &format!("{text}
-"))
+    write_atomic(
+        &standard_file(dir),
+        &format!(
+            "{text}
+"
+        ),
+    )
 }
 
 /// Save the chosen standard where every tool reads it (the look in the same file is kept).
@@ -241,7 +256,11 @@ pub fn core_dir(job_root: &Path) -> PathBuf {
     if let Some(d) = std::env::var_os("ITTOOT_TWIN_CORE") {
         return PathBuf::from(d);
     }
-    let projects = if job_root.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Projects")) { job_root.to_path_buf() } else { job_root.parent().map(Path::to_path_buf).unwrap_or_else(|| job_root.to_path_buf()) };
+    let projects = if job_root.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Projects")) {
+        job_root.to_path_buf()
+    } else {
+        job_root.parent().map(Path::to_path_buf).unwrap_or_else(|| job_root.to_path_buf())
+    };
     projects.join("Design").join("TwinLibrary").join("ittoot-twin-core")
 }
 
@@ -264,7 +283,16 @@ pub fn start_browser(core: &Path, solid_port: u16) -> std::result::Result<String
         return Err(format!("the twin library is not at {}: clone ittoot-twin-core there or set ITTOOT_TWIN_CORE", core.display()));
     }
     if !port_open(BROWSER_PORT) {
-        std::process::Command::new("node").arg(&script).arg("browse").arg("--port").arg(BROWSER_PORT.to_string()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("cannot start node: {e} (install Node 24)"))?;
+        std::process::Command::new("node")
+            .arg(&script)
+            .arg("browse")
+            .arg("--port")
+            .arg(BROWSER_PORT.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot start node: {e} (install Node 24)"))?;
         for _ in 0..30 {
             if port_open(BROWSER_PORT) {
                 break;

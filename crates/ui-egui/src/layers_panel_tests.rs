@@ -88,7 +88,8 @@ fn ui_layers_lists_and_changes_what_is_shown() {
     assert_eq!(missing[0]["group"], "Water pipework");
     let r = h.call("ui.layers", json!({"action": "only", "by": "plc", "name": "TF"}));
     assert_eq!(r["ok"], true, "{r}");
-    let shown: Vec<&str> = r["result"]["layers"].as_array().unwrap().iter().filter(|l| l["visible"] == true).filter_map(|l| l["name"].as_str()).collect();
+    let shown: Vec<&str> =
+        r["result"]["layers"].as_array().unwrap().iter().filter(|l| l["visible"] == true).filter_map(|l| l["name"].as_str()).collect();
     assert_eq!(shown, ["Equipment - Tank farm - PLC TF"]);
     let r = h.call("ui.layers", json!({"action": "hide", "by": "plc", "name": "XX"}));
     assert_eq!(r["ok"], false);

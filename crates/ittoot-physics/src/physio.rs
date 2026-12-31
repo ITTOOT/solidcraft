@@ -94,7 +94,8 @@ pub fn scl(design: &Json, tank_ids: &[String]) -> String {
             }
         }
     }
-    let mut out = format!("// {DB}: the points the digital twin's physics reads and writes (generated for the design '{}').\n", text(&design["meta"]["name"]));
+    let mut out =
+        format!("// {DB}: the points the digital twin's physics reads and writes (generated for the design '{}').\n", text(&design["meta"]["name"]));
     out.push_str(&format!("DATA_BLOCK \"{DB}\"\n{{ S7_Optimized_Access := 'TRUE' }}\nVERSION : 0.1\nNON_RETAIN\n   STRUCT\n"));
     for (n, t, c) in &rows {
         out.push_str(&format!("      {n} : {t};   // {c}\n"));

@@ -21,7 +21,10 @@ impl Opener {
     /// The program and arguments that open the window.
     pub fn command(self) -> (String, Vec<String>) {
         match self {
-            Opener::SiemensPgPc => ("C:\\Windows\\SysWOW64\\rundll32.exe".into(), vec!["shell32.dll,Control_RunDLL".into(), "C:\\Windows\\SysWOW64\\s7epatdx.cpl".into()]),
+            Opener::SiemensPgPc => (
+                "C:\\Windows\\SysWOW64\\rundll32.exe".into(),
+                vec!["shell32.dll,Control_RunDLL".into(), "C:\\Windows\\SysWOW64\\s7epatdx.cpl".into()],
+            ),
             Opener::NetworkAdapters => ("control.exe".into(), vec!["ncpa.cpl".into()]),
         }
     }

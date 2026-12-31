@@ -1,7 +1,15 @@
 use super::*;
 use serde_json::json;
 
-fn run_with(r: &mut Runner, s: &Physics, design: &Json, joints: Option<&[&str]>, signals: &[(&str, f64)], commanded: &[(&str, f64)], dt: f64) -> StepOut {
+fn run_with(
+    r: &mut Runner,
+    s: &Physics,
+    design: &Json,
+    joints: Option<&[&str]>,
+    signals: &[(&str, f64)],
+    commanded: &[(&str, f64)],
+    dt: f64,
+) -> StepOut {
     let live: Option<Vec<String>> = joints.map(|j| j.iter().map(|n| n.to_string()).collect());
     let sig: BTreeMap<String, f64> = signals.iter().map(|(k, v)| (k.to_string(), *v)).collect();
     let cmd: BTreeMap<String, f64> = commanded.iter().map(|(k, v)| (k.to_string(), *v)).collect();
@@ -158,7 +166,15 @@ fn the_runner_drives_every_transporter_of_the_design_and_keeps_them_apart() {
     for k in 0..400 {
         let t = k as f64 * 0.05;
         // no Y axis in the PLC: only X and the hoist are commanded
-        let cmd: BTreeMap<String, f64> = [("Transporter A X", (t * 400.0).min(3000.0)), ("Transporter A Z", 0.0), ("Transporter B X", (t * 200.0).min(5000.0)), ("Transporter B Z", 0.0)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let cmd: BTreeMap<String, f64> = [
+            ("Transporter A X", (t * 400.0).min(3000.0)),
+            ("Transporter A Z", 0.0),
+            ("Transporter B X", (t * 200.0).min(5000.0)),
+            ("Transporter B Z", 0.0),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
         let inp = Inputs { dt: 0.05, axes: Some(axes.clone()), commanded: &cmd, live_joints: Some(&joints), signal: &|_| None };
         last = r.step(&s, &d, 1, &inp);
     }

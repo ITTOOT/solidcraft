@@ -1,7 +1,7 @@
 //! `cargo run -p ittoot-db --example dbprobe -- postgres|mysql|sqlserver HOST PORT DATABASE USER PASSWORD [windows]`:
 //! sign in, print the server version and the first tables. Read only.
 
-use ittoot_db::{open, DbConfig, Engine};
+use ittoot_db::{DbConfig, Engine, open};
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -24,7 +24,9 @@ fn main() {
         Ok(mut src) => {
             println!("version: {:?}", src.server_version());
             match src.tables() {
-                Ok(t) => println!("{} tables; first: {:?}", t.len(), t.iter().take(5).map(|x| format!("{}.{}", x.schema, x.name)).collect::<Vec<_>>()),
+                Ok(t) => {
+                    println!("{} tables; first: {:?}", t.len(), t.iter().take(5).map(|x| format!("{}.{}", x.schema, x.name)).collect::<Vec<_>>())
+                }
                 Err(e) => println!("tables failed: {e}"),
             }
         }

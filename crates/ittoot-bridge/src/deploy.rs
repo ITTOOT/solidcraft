@@ -15,14 +15,23 @@ use crate::error::{Error, Result};
 use crate::infer::Inference;
 use crate::model::{ModelBinding, ModelPlan};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const RECORD_VERSION: u32 = 1;
 
 /// The Solidcraft commands the bridge sends. A record that needs any other is refused by `verify`.
-pub const KNOWN_COMMANDS: &[&str] = &["solid.box", "component.create", "component.move_bodies", "occurrence.ground", "joint.create", "joint.motion_link", "joint.drive", "appearance.assign"];
+pub const KNOWN_COMMANDS: &[&str] = &[
+    "solid.box",
+    "component.create",
+    "component.move_bodies",
+    "occurrence.ground",
+    "joint.create",
+    "joint.motion_link",
+    "joint.drive",
+    "appearance.assign",
+];
 
 /// What the bridge needs of Solidcraft.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,7 +122,11 @@ impl Deployment {
             created_unix: now_unix(),
             job: i.job.to_string(),
             bridge_version: env!("CARGO_PKG_VERSION").to_string(),
-            solidcraft: SolidcraftNeeds { version: i.solidcraft_version.to_string(), commands: used, channel: "control channel: engine.execute".into() },
+            solidcraft: SolidcraftNeeds {
+                version: i.solidcraft_version.to_string(),
+                commands: used,
+                channel: "control channel: engine.execute".into(),
+            },
             projects: i.projects.to_vec(),
             document_folders: i.document_folders.to_vec(),
             roles_from: i.roles_from.to_string(),
@@ -138,7 +151,11 @@ impl Deployment {
             notes: i.plan.notes.clone(),
             parts: i.plan.parts.iter().map(|p| p.name.clone()).collect(),
             joints: i.plan.joints.iter().map(|j| j.name.clone()).collect(),
-            bindings: i.bindings.iter().map(|b| BindingRecord { joint: b.joint.clone(), signal: b.key.clone(), scale: b.scale, offset: b.offset, set_by_user: !b.auto }).collect(),
+            bindings: i
+                .bindings
+                .iter()
+                .map(|b| BindingRecord { joint: b.joint.clone(), signal: b.key.clone(), scale: b.scale, offset: b.offset, set_by_user: !b.auto })
+                .collect(),
             commands,
         }
     }
@@ -167,7 +184,10 @@ impl Deployment {
     pub fn rebuild_text(&self, folder: &Path) -> String {
         let script = folder.join("model-script.json");
         let mut t = String::new();
-        t.push_str(&format!("{}\n\n", if self.job.is_empty() { "Rebuild this model".to_string() } else { format!("{}: rebuild this model", self.job) }));
+        t.push_str(&format!(
+            "{}\n\n",
+            if self.job.is_empty() { "Rebuild this model".to_string() } else { format!("{}: rebuild this model", self.job) }
+        ));
         t.push_str(&format!("Made by bridge {} for Solidcraft {}.\n\n", self.bridge_version, self.solidcraft.version));
         t.push_str("1. Headless, to a STEP file and a picture:\n\n");
         t.push_str(&format!("   solidcraft-cli run \"{}\" --out model.step --save model.sc\n", script.display()));
@@ -225,7 +245,7 @@ pub fn journal(folder: &Path, command: &Json, outcome: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infer::{infer, station_points, Record};
+    use crate::infer::{Record, infer, station_points};
     use crate::model::{auto_bind, plan};
     use std::collections::BTreeMap;
 
@@ -237,19 +257,36 @@ mod tests {
         let mut recs = Vec::new();
         for (axis, hi) in [(0, 11900.0), (1, 5900.0), (2, 2900.0)] {
             for (i, (n, p)) in [("LIM_LOW_LOW", 20.0), ("LIM_HIGH_HIGH", hi + 80.0)].into_iter().enumerate() {
-                recs.push(rec("rows", axis * 2 + i, &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())]));
+                recs.push(rec(
+                    "rows",
+                    axis * 2 + i,
+                    &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())],
+                ));
             }
         }
         let inf = infer(&recs, &BTreeMap::new());
         let p = plan(&inf, &station_points(&recs), &[]).unwrap();
-        let b = auto_bind(&p, &["T.axes[0].drive.status.actualPosition", "T.axes[1].drive.status.actualPosition", "T.axes[2].drive.status.actualPosition"]);
+        let b = auto_bind(
+            &p,
+            &["T.axes[0].drive.status.actualPosition", "T.axes[1].drive.status.actualPosition", "T.axes[2].drive.status.actualPosition"],
+        );
         (inf, p, b)
     }
 
     #[test]
     fn a_record_saves_loads_and_says_how_to_rebuild() {
         let (inf, p, b) = state();
-        let d = Deployment::from_state(&Inputs { projects: &["x.ap18".into()], document_folders: &[], roles_from: "", roles: &[], inference: &inf, plan: &p, bindings: &b, solidcraft_version: "0.44.0", job: "Plating Line J-1" });
+        let d = Deployment::from_state(&Inputs {
+            projects: &["x.ap18".into()],
+            document_folders: &[],
+            roles_from: "",
+            roles: &[],
+            inference: &inf,
+            plan: &p,
+            bindings: &b,
+            solidcraft_version: "0.44.0",
+            job: "Plating Line J-1",
+        });
         let dir = std::env::temp_dir().join(format!("ittoot-bridge-deploy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         d.save(&dir).unwrap();
@@ -268,7 +305,17 @@ mod tests {
     #[test]
     fn a_record_with_an_unknown_command_or_joint_is_refused() {
         let (inf, p, b) = state();
-        let mut d = Deployment::from_state(&Inputs { projects: &[], document_folders: &[], roles_from: "", roles: &[], inference: &inf, plan: &p, bindings: &b, solidcraft_version: "0.44.0", job: "Plating Line J-1" });
+        let mut d = Deployment::from_state(&Inputs {
+            projects: &[],
+            document_folders: &[],
+            roles_from: "",
+            roles: &[],
+            inference: &inf,
+            plan: &p,
+            bindings: &b,
+            solidcraft_version: "0.44.0",
+            job: "Plating Line J-1",
+        });
         assert!(d.verify().is_ok());
         d.commands.push(json!({"command":"file.delete","params":{}}));
         assert!(d.verify().unwrap_err().to_string().contains("file.delete"));

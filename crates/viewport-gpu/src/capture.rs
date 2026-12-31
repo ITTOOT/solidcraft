@@ -854,7 +854,11 @@ mod tests {
             Arc::new(mesh)
         };
         let far_glass = || {
-            let mesh = solidcore_tess::Mesh { positions: vec![Vec3::new(500.0, 0.0, 0.0), Vec3::new(501.0, 0.0, 0.0), Vec3::new(500.0, 1.0, 0.0)], triangles: vec![[0, 1, 2]], ..Default::default() };
+            let mesh = solidcore_tess::Mesh {
+                positions: vec![Vec3::new(500.0, 0.0, 0.0), Vec3::new(501.0, 0.0, 0.0), Vec3::new(500.0, 1.0, 0.0)],
+                triangles: vec![[0, 1, 2]],
+                ..Default::default()
+            };
             SceneMesh { opacity: 0.3, ..SceneMesh::solid(Arc::new(mesh), Rgb(9, 9, 9)) }
         };
         let bounds = solidcraft_viewport::vec::Bounds { min: Vec3::new(0.0, 0.0, 10.0), max: Vec3::new(40.0, 30.0, 10.0) };

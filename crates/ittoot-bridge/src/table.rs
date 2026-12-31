@@ -3,7 +3,7 @@
 //! what the PLC holds, what the table holds, and what the model uses.
 
 use crate::area::{AreaKind, AreaRole, DataArea};
-use crate::driver::{class_of_plc_type, TypeClass, Value};
+use crate::driver::{TypeClass, Value, class_of_plc_type};
 use crate::scl;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -407,7 +407,10 @@ mod tests {
         tabs[0].cross_reference(&plc, &model, false);
         assert_eq!(tabs[0].rows[0].status, Agreement::NotRead);
 
-        let db = DataArea { origin: Origin::User, ..DataArea::new("db", AreaRole::Controls, AreaKind::DataBlock, d.join("Axis_Live.scl").display().to_string()) };
+        let db = DataArea {
+            origin: Origin::User,
+            ..DataArea::new("db", AreaRole::Controls, AreaKind::DataBlock, d.join("Axis_Live.scl").display().to_string())
+        };
         let t = &tables_for(&db)[0];
         assert_eq!(t.rows[0].key, "Axis_Live.pos");
         let mut t = t.clone();

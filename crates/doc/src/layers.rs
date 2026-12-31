@@ -390,9 +390,7 @@ impl Layers {
         match by {
             By::Category => distinct(self.categories.iter().map(|c| c.name.as_str()).chain(self.layers.iter().map(|l| l.category.as_str()))),
             By::Area => distinct(self.areas.iter().map(|a| a.name.as_str()).chain(self.layers.iter().filter_map(|l| l.area.as_deref()))),
-            By::Plc => distinct(
-                self.plcs.iter().map(|p| p.id.as_str()).chain(self.layers.iter().filter_map(|l| l.plc.as_deref())).chain([NO_PLC]),
-            ),
+            By::Plc => distinct(self.plcs.iter().map(|p| p.id.as_str()).chain(self.layers.iter().filter_map(|l| l.plc.as_deref())).chain([NO_PLC])),
             By::Layer => distinct(self.layers.iter().map(|l| l.name.as_str())),
         }
     }
@@ -445,10 +443,7 @@ impl Layers {
                     category.entry(l.name.as_str()).or_insert(l.category.as_str());
                 }
                 h.layer = distinct(
-                    self.layers
-                        .iter()
-                        .map(|l| l.name.as_str())
-                        .filter(|n| *n != name && !category.get(n).is_some_and(|c| keep.contains(c))),
+                    self.layers.iter().map(|l| l.name.as_str()).filter(|n| *n != name && !category.get(n).is_some_and(|c| keep.contains(c))),
                 );
             }
             By::Area => {

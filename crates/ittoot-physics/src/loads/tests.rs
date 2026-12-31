@@ -4,9 +4,15 @@ use serde_json::json;
 /// Two inline zones of 3 m, 500 mm/s, three 600 mm cartons parked behind the line (or the robot cell's two belts).
 fn line_design(robot: bool) -> Json {
     let (belts, app) = if robot {
-        (json!([{"id": "IN", "x0": -1500, "x1": -100, "y": 2500, "widthMm": 800, "topMm": 800}, {"id": "OUT", "x0": 6100, "x1": 7500, "y": 2500, "widthMm": 800, "topMm": 800}]), "robot_cell")
+        (
+            json!([{"id": "IN", "x0": -1500, "x1": -100, "y": 2500, "widthMm": 800, "topMm": 800}, {"id": "OUT", "x0": 6100, "x1": 7500, "y": 2500, "widthMm": 800, "topMm": 800}]),
+            "robot_cell",
+        )
     } else {
-        (json!([{"id": "Z1", "x0": 0, "x1": 3000, "y": 350, "widthMm": 700, "topMm": 800}, {"id": "Z2", "x0": 3000, "x1": 6000, "y": 350, "widthMm": 700, "topMm": 800}]), "conveyor_line")
+        (
+            json!([{"id": "Z1", "x0": 0, "x1": 3000, "y": 350, "widthMm": 700, "topMm": 800}, {"id": "Z2", "x0": 3000, "x1": 6000, "y": 350, "widthMm": 700, "topMm": 800}]),
+            "conveyor_line",
+        )
     };
     let loads: Vec<Json> = (1..=3).map(|i| json!({"slot": i, "joints": [format!("Load {i} X"), format!("Load {i} Z")], "park": [-2500.0 - (i as f64 - 1.0) * 700.0, 350, -1500], "lengthMm": 600, "widthMm": 400, "heightMm": 300})).collect();
     json!({"meta": {"application": app}, "spec": {"speedMmS": 500, "loadKg": 30}, "geometry": {"belts": belts, "loads": loads}})
@@ -207,7 +213,22 @@ fn a_design_without_belts_or_cartons_is_refused() {
 #[test]
 fn every_loads_setting_can_be_read_and_set() {
     let mut s = Loads::default();
-    for k in ["on", "traction", "restitution", "creator_every_s", "creator_spread_s", "first_after_s", "start_at_belt_speed", "congestion_mm", "end_stop", "floor_clear_s", "pick_wait_s", "pick_cycle_s", "belt_speed_mm_s", "pec_mm"] {
+    for k in [
+        "on",
+        "traction",
+        "restitution",
+        "creator_every_s",
+        "creator_spread_s",
+        "first_after_s",
+        "start_at_belt_speed",
+        "congestion_mm",
+        "end_stop",
+        "floor_clear_s",
+        "pick_wait_s",
+        "pick_cycle_s",
+        "belt_speed_mm_s",
+        "pec_mm",
+    ] {
         let v = s.get(k).expect("a value");
         assert!(s.set(k, v + 1.0) && s.get(k) == Some(v + 1.0), "{k}");
     }

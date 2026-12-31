@@ -69,7 +69,27 @@ pub const CURRENT_VERSION: u32 = 1;
 
 impl Default for BridgeSettings {
     fn default() -> Self {
-        BridgeSettings { version: CURRENT_VERSION, projects: Vec::new(), document_folders: Vec::new(), areas: Vec::new(), connections: Vec::new(), overrides: Default::default(), active_link: None, bindings: Default::default(), models: Vec::new(), active_model: None, design_agent: String::new(), design_model_dir: String::new(), job: Default::default(), physics: Default::default(), model_project: None, project_links: Default::default(), model_standard: Default::default(), library_sources: Vec::new(), model_look: Default::default() }
+        BridgeSettings {
+            version: CURRENT_VERSION,
+            projects: Vec::new(),
+            document_folders: Vec::new(),
+            areas: Vec::new(),
+            connections: Vec::new(),
+            overrides: Default::default(),
+            active_link: None,
+            bindings: Default::default(),
+            models: Vec::new(),
+            active_model: None,
+            design_agent: String::new(),
+            design_model_dir: String::new(),
+            job: Default::default(),
+            physics: Default::default(),
+            model_project: None,
+            project_links: Default::default(),
+            model_standard: Default::default(),
+            library_sources: Vec::new(),
+            model_look: Default::default(),
+        }
     }
 }
 
@@ -77,7 +97,8 @@ impl BridgeSettings {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => {
-                let s: BridgeSettings = serde_json::from_str(&text).map_err(|e| Error::Parse { path: path.display().to_string(), message: e.to_string() })?;
+                let s: BridgeSettings =
+                    serde_json::from_str(&text).map_err(|e| Error::Parse { path: path.display().to_string(), message: e.to_string() })?;
                 if s.version > CURRENT_VERSION {
                     return Err(Error::Parse { path: path.display().to_string(), message: format!("saved by a newer version ({})", s.version) });
                 }
@@ -196,7 +217,14 @@ mod multi_plc_tests {
 
     #[test]
     fn the_primary_plc_keeps_plain_keys_and_every_other_is_read_through_its_connection() {
-        let mut s = BridgeSettings { projects: vec!["A".into(), "B".into()], connections: vec![crate::connection::Connection::new("c1", "PLC 1", crate::connection::DeviceKind::Plc, crate::connection::Protocol::OpcUa, "10.0.0.1"), crate::connection::Connection::new("c2", "PLC 2", crate::connection::DeviceKind::Plc, crate::connection::Protocol::OpcUa, "10.0.0.2")], ..Default::default() };
+        let mut s = BridgeSettings {
+            projects: vec!["A".into(), "B".into()],
+            connections: vec![
+                crate::connection::Connection::new("c1", "PLC 1", crate::connection::DeviceKind::Plc, crate::connection::Protocol::OpcUa, "10.0.0.1"),
+                crate::connection::Connection::new("c2", "PLC 2", crate::connection::DeviceKind::Plc, crate::connection::Protocol::OpcUa, "10.0.0.2"),
+            ],
+            ..Default::default()
+        };
         s.project_links.insert("A".into(), "c1".into());
         s.project_links.insert("B".into(), "c2".into());
         s.areas = vec![area("Live", "A"), area("Live", "B")];
@@ -248,7 +276,10 @@ mod tests {
         let mut stale = DataArea::new("old", AreaRole::Controls, AreaKind::DataBlock, "Gone.scl");
         stale.origin = Origin::Auto;
         s.areas.push(stale);
-        let found = vec![DataArea::new("n1", AreaRole::Controls, AreaKind::DataBlock, "A.scl"), DataArea::new("n2", AreaRole::Controls, AreaKind::DataBlock, "B.scl")];
+        let found = vec![
+            DataArea::new("n1", AreaRole::Controls, AreaKind::DataBlock, "A.scl"),
+            DataArea::new("n2", AreaRole::Controls, AreaKind::DataBlock, "B.scl"),
+        ];
         let (added, removed) = s.merge_auto(found);
         assert_eq!((added, removed), (1, 1));
         assert_eq!(s.areas.len(), 2);

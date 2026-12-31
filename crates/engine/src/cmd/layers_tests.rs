@@ -89,11 +89,15 @@ fn a_definition_joins_the_design_and_lists_what_it_lacks() {
     assert_eq!(r, json!({"ok": true, "layers": 7, "groups": 7, "missing": ["Water pipework"]}));
     let list = run(&mut s, "layers.list", json!({}));
     assert_eq!(shown(&list).len(), 7, "everything is shown at first");
-    let missing: Vec<&str> = list["layers"].as_array().unwrap().iter().filter(|l| l["missing"] == true).map(|l| l["name"].as_str().unwrap()).collect();
+    let missing: Vec<&str> =
+        list["layers"].as_array().unwrap().iter().filter(|l| l["missing"] == true).map(|l| l["name"].as_str().unwrap()).collect();
     assert_eq!(missing, ["Pipework and services - Water"]);
     assert_eq!(list["no_plc"], json!({"layers": 1, "items": 0, "missing": 1}), "the water pipework has no PLC");
     let equipment = list["categories"].as_array().unwrap().iter().find(|c| c["name"] == "Equipment").unwrap();
-    assert_eq!((equipment["layers"].as_u64(), equipment["items"].as_u64(), equipment["what"].as_str()), (Some(3), Some(3), Some("tanks, pumps and machines")));
+    assert_eq!(
+        (equipment["layers"].as_u64(), equipment["items"].as_u64(), equipment["what"].as_str()),
+        (Some(3), Some(3), Some("tanks, pumps and machines"))
+    );
     let tf = list["plcs"].as_array().unwrap().iter().find(|p| p["id"] == "TF").unwrap();
     assert_eq!((tf["title"].as_str(), tf["layers"].as_u64()), (Some("Tank farm"), Some(2)));
     assert_eq!(list["keep"], json!(["Floor"]));
@@ -149,7 +153,9 @@ fn focus_on_a_plc_hides_the_rest_and_show_all_brings_it_back() {
     run(&mut s, "layers.visibility", json!({"action": "all"}));
     let r = run(&mut s, "layers.visibility", json!({"action": "hide", "by": "layer", "name": "Pumps - Water"}));
     assert_eq!(shown(&r).len(), 6);
-    assert!(s.visibility.hidden_occurrences.contains(&path(&s, "Pump P1")) && !s.visibility.hidden_occurrences.contains(&path(&s, "Water equipment")));
+    assert!(
+        s.visibility.hidden_occurrences.contains(&path(&s, "Pump P1")) && !s.visibility.hidden_occurrences.contains(&path(&s, "Water equipment"))
+    );
 }
 
 #[test]

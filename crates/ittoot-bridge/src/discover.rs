@@ -127,13 +127,19 @@ pub fn auto_config(projects: &[String], extra_folders: &[String], limits: ScanLi
             }
             "csv" => {
                 if let Some(rows) = io_list_rows(&text) {
-                    let area = DataArea { origin: Origin::Auto, ..DataArea::new(format!("io-{}", io.len() + 1), AreaRole::Controls, AreaKind::Io, f.display().to_string()) };
+                    let area = DataArea {
+                        origin: Origin::Auto,
+                        ..DataArea::new(format!("io-{}", io.len() + 1), AreaRole::Controls, AreaKind::Io, f.display().to_string())
+                    };
                     io.push(Candidate { area, values: rows, optimized: None, detail: format!("{rows} I/O points") });
                 }
             }
             "xml" => {
                 if let Some(name) = tia_db_name(&text) {
-                    let area = DataArea { origin: Origin::Auto, ..DataArea::new(format!("db-{name}"), role_for_db(&name), AreaKind::DataBlock, f.display().to_string()) };
+                    let area = DataArea {
+                        origin: Origin::Auto,
+                        ..DataArea::new(format!("db-{name}"), role_for_db(&name), AreaKind::DataBlock, f.display().to_string())
+                    };
                     *copies.entry(name.clone()).or_insert(0) += 1;
                     by_name.entry(name).or_insert(Candidate { area, values: 0, optimized: None, detail: "TIA XML export".to_string() });
                 }
@@ -145,8 +151,16 @@ pub fn auto_config(projects: &[String], extra_folders: &[String], limits: ScanLi
     for (path, db) in parsed_dbs {
         let (leaves, truncated) = scl::flatten(&db.members, &udts, 100_000);
         *copies.entry(db.name.clone()).or_insert(0) += 1;
-        let detail = format!("{} values{}{}", leaves.len(), if truncated { "+" } else { "" }, if db.optimized { ", optimised (read by name)" } else { ", absolute addressing possible" });
-        let area = DataArea { origin: Origin::Auto, ..DataArea::new(format!("db-{}", db.name), role_for_db(&db.name), AreaKind::DataBlock, path.display().to_string()) };
+        let detail = format!(
+            "{} values{}{}",
+            leaves.len(),
+            if truncated { "+" } else { "" },
+            if db.optimized { ", optimised (read by name)" } else { ", absolute addressing possible" }
+        );
+        let area = DataArea {
+            origin: Origin::Auto,
+            ..DataArea::new(format!("db-{}", db.name), role_for_db(&db.name), AreaKind::DataBlock, path.display().to_string())
+        };
         // an SCL source beats an XML export of the same block: it has the whole member tree
         by_name.insert(db.name.clone(), Candidate { area, values: leaves.len(), optimized: Some(db.optimized), detail });
     }
@@ -303,7 +317,8 @@ pub struct Suggestion {
 
 /// The dropdown list for an area box: every area found, plus the folders that hold them.
 pub fn suggestions(d: &Discovery) -> Vec<Suggestion> {
-    let mut out: Vec<Suggestion> = d.candidates.iter().map(|c| Suggestion { value: c.area.source.clone(), detail: format!("{} - {}", c.area.label, c.detail) }).collect();
+    let mut out: Vec<Suggestion> =
+        d.candidates.iter().map(|c| Suggestion { value: c.area.source.clone(), detail: format!("{} - {}", c.area.label, c.detail) }).collect();
     let mut folders: BTreeMap<String, usize> = BTreeMap::new();
     for c in &d.candidates {
         if let Some(parent) = Path::new(&c.area.source).parent() {
@@ -355,8 +370,13 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(proj.join("Demo.ap18"), "x").unwrap();
-        std::fs::write(src.join("Axis_01_Live.scl"), "DATA_BLOCK \"Axis_01_Live\"\nVAR\n pos : Real;\n on : Bool;\nEND_VAR\nBEGIN\nEND_DATA_BLOCK").unwrap();
-        std::fs::write(src.join("Modes_01.scl"), "DATA_BLOCK \"Modes_01\"\n{ S7_Optimized_Access := 'FALSE' }\nVAR\n n : Int;\nEND_VAR\nBEGIN\nEND_DATA_BLOCK").unwrap();
+        std::fs::write(src.join("Axis_01_Live.scl"), "DATA_BLOCK \"Axis_01_Live\"\nVAR\n pos : Real;\n on : Bool;\nEND_VAR\nBEGIN\nEND_DATA_BLOCK")
+            .unwrap();
+        std::fs::write(
+            src.join("Modes_01.scl"),
+            "DATA_BLOCK \"Modes_01\"\n{ S7_Optimized_Access := 'FALSE' }\nVAR\n n : Int;\nEND_VAR\nBEGIN\nEND_DATA_BLOCK",
+        )
+        .unwrap();
         std::fs::write(root.join("Source").join("Demo_v0.0").join("io_list.csv"), "address,name,type\n%I0.0,estop,DI\n%Q0.0,siren,DO\n").unwrap();
         std::fs::write(root.join("Source").join("Demo_v0.0").join("notes.csv"), "a,b\n1,2\n").unwrap();
 
@@ -389,7 +409,10 @@ mod tests {
 
     #[test]
     fn dropdown_arrow_shows_everything_typing_narrows() {
-        let items = vec![Suggestion { value: "a/Limits_01.scl".into(), detail: "Limits_01".into() }, Suggestion { value: "a/Modes_01.scl".into(), detail: "Modes_01".into() }];
+        let items = vec![
+            Suggestion { value: "a/Limits_01.scl".into(), detail: "Limits_01".into() },
+            Suggestion { value: "a/Modes_01.scl".into(), detail: "Modes_01".into() },
+        ];
         assert_eq!(filter_suggestions(&items, "limits", false).len(), 2);
         assert_eq!(filter_suggestions(&items, "limits", true).len(), 1);
         assert_eq!(filter_suggestions(&items, "", true).len(), 2);

@@ -1,4 +1,4 @@
-use crate::{qualified, require_listed, DbConfig, Engine, Grid, SqlSource, TableInfo};
+use crate::{DbConfig, Engine, Grid, SqlSource, TableInfo, qualified, require_listed};
 use ittoot_bridge::Result;
 
 pub struct Pg {

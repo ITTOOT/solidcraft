@@ -115,8 +115,8 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::{add_devices, shades, Kind, Motion, MOVING_GREEN, OFF_RED};
-    use crate::infer::{infer, sensor_points, station_points, Record};
+    use crate::devices::{Kind, MOVING_GREEN, Motion, OFF_RED, add_devices, shades};
+    use crate::infer::{Record, infer, sensor_points, station_points};
     use crate::model::plan;
     use std::collections::BTreeMap;
 
@@ -129,10 +129,18 @@ mod tests {
         let mut recs = Vec::new();
         for (axis, hi) in [(0, 11900.0), (1, 5900.0), (2, 2900.0)] {
             for (i, (n, p)) in [("LIM_LOW_LOW", 20.0), ("LIM_HIGH_HIGH", hi + 80.0)].into_iter().enumerate() {
-                recs.push(rec("rows", axis * 2 + i, &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())]));
+                recs.push(rec(
+                    "rows",
+                    axis * 2 + i,
+                    &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())],
+                ));
             }
         }
-        recs.push(rec("stations", 0, &[("name", "'Station 1'"), ("x", "2000.0"), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")]));
+        recs.push(rec(
+            "stations",
+            0,
+            &[("name", "'Station 1'"), ("x", "2000.0"), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")],
+        ));
         let st = station_points(&recs);
         let mut p = plan(&infer(&recs, &BTreeMap::new()), &st, &[]).unwrap();
         add_devices(&mut p, &sensor_points(&recs), &st, &[]);
@@ -161,12 +169,18 @@ mod tests {
         let mut recs = Vec::new();
         for (axis, hi) in [(0, 11900.0), (1, 5900.0), (2, 2900.0)] {
             for (i, (n, p)) in [("LIM_LOW_LOW", 20.0), ("LIM_HIGH_HIGH", hi + 80.0)].into_iter().enumerate() {
-                recs.push(rec("rows", axis * 2 + i, &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())]));
+                recs.push(rec(
+                    "rows",
+                    axis * 2 + i,
+                    &[("axis", &axis.to_string()), ("sensor", &format!("'{n}'")), ("triggerPosition", &p.to_string())],
+                ));
             }
         }
-        recs.extend(vec![
-            rec("stations", 0, &[("name", "'S'"), ("x", "2000.0"), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")]),
-        ]);
+        recs.extend(vec![rec(
+            "stations",
+            0,
+            &[("name", "'S'"), ("x", "2000.0"), ("y", "3000.0"), ("zUp", "150.0"), ("zDown", "2000.0"), ("width", "300.0")],
+        )]);
         let st = station_points(&recs);
         let mut p = plan(&infer(&recs, &BTreeMap::new()), &st, &[]).unwrap();
         add_devices(&mut p, &sensor_points(&recs), &st, &[]);

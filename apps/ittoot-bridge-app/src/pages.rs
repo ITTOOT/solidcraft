@@ -7,12 +7,13 @@ use crate::{App, Page};
 use egui::{Align2, Color32, FontId, RichText, Sense, Stroke, Ui};
 use ittoot_bridge::area::{AreaKind, AreaRole, Origin};
 use ittoot_bridge::connection::{Connection, DeviceKind, LinkState, Protocol};
-use ittoot_bridge::infer::{sensor_points, station_points, Confidence};
+use ittoot_bridge::driver::TypeClass;
+use ittoot_bridge::infer::{Confidence, sensor_points, station_points};
 use ittoot_bridge::intake::{DocKind, ReqState};
 use ittoot_bridge::model::{self, ModelPlan};
-use ittoot_bridge::table::{Binding, ModelProperty};
-use ittoot_bridge::driver::TypeClass;
 use ittoot_bridge::table::Agreement;
+use ittoot_bridge::table::{Binding, ModelProperty};
+use solidcraft_ui_kit::{Container, Edge, Surface};
 use std::collections::HashMap;
 
 const KIND_NAMES: [(AreaKind, &str); 5] = [
@@ -40,7 +41,16 @@ fn protocol_name(p: Protocol) -> &'static str {
     }
 }
 
-const PROTOCOLS: [Protocol; 8] = [Protocol::OpcUa, Protocol::S7, Protocol::ModbusTcp, Protocol::Postgres, Protocol::SqlServer, Protocol::MySql, Protocol::Http, Protocol::Simulated];
+const PROTOCOLS: [Protocol; 8] = [
+    Protocol::OpcUa,
+    Protocol::S7,
+    Protocol::ModbusTcp,
+    Protocol::Postgres,
+    Protocol::SqlServer,
+    Protocol::MySql,
+    Protocol::Http,
+    Protocol::Simulated,
+];
 
 fn device_name(k: DeviceKind) -> &'static str {
     match k {
@@ -73,52 +83,69 @@ impl App {
         // --compact: only the live page, no title bar and no navigation (a narrow window to film or to leave on a second screen)
         // (while --go is still starting and building Solidcraft the Model page does that work, so it is shown until then)
         if self.hide_job && self.autorun != 1 && self.autorun != 2 {
-            egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(12))).show(root, |ui| self.page_live(ui));
+            let page = Container::new(root.ctx(), Surface::Viewport);
+            Container::show_central(root, page.central(), egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(12)), |ui| self.page_live(ui));
             return;
         }
-        egui::Panel::top("top").frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
-            ui.horizontal(|ui| {
-                logo(ui, 30.0);
-                ui.add_space(8.0);
-                ui.label(RichText::new("SOLIDCRAFT").strong().size(18.0));
-                ui.label(RichText::new("  OT Connection Bridge").color(DIM).size(15.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let ready = self.intake.ready();
-                    chip(ui, if ready { "documents: ready" } else { "documents: missing" }, if ready { OK } else { WARN });
-                    chip(ui, &format!("{} areas", self.settings.areas.iter().filter(|a| a.enabled).count()), INFO);
-                    let (t, c) = match &self.link_state {
-                        LinkState::Connected => ("link: connected", OK),
-                        LinkState::Connecting => ("link: connecting", WARN),
-                        LinkState::Disconnected => ("link: off", DIM),
-                        LinkState::Failed(_) => ("link: failed", ERROR),
-                    };
-                    chip(ui, &format!("{t}  ({})", self.link_name()), c);
+        let bar = Container::new(root.ctx(), Surface::Chrome);
+        bar.show_edge(
+            root,
+            bar.edge("top", Edge::Top),
+            egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(14, 8)).stroke(Stroke::new(1.0, LINE)),
+            |ui| {
+                ui.horizontal(|ui| {
+                    logo(ui, 30.0);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("SOLIDCRAFT").strong().size(18.0));
+                    ui.label(RichText::new("  OT Connection Bridge").color(DIM).size(15.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let ready = self.intake.ready();
+                        chip(ui, if ready { "documents: ready" } else { "documents: missing" }, if ready { OK } else { WARN });
+                        chip(ui, &format!("{} areas", self.settings.areas.iter().filter(|a| a.enabled).count()), INFO);
+                        let (t, c) = match &self.link_state {
+                            LinkState::Connected => ("link: connected", OK),
+                            LinkState::Connecting => ("link: connecting", WARN),
+                            LinkState::Disconnected => ("link: off", DIM),
+                            LinkState::Failed(_) => ("link: failed", ERROR),
+                        };
+                        chip(ui, &format!("{t}  ({})", self.link_name()), c);
+                    });
                 });
-            });
-        });
-        egui::Panel::left("nav").exact_size(190.0).resizable(false).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::same(10)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
-            for (page, name, _) in Page::ALL.iter().copied() {
-                let sel = self.page == page;
-                let count = match page {
-                    Page::Tables => Some(self.tables.len()),
-                    Page::Connections => Some(self.settings.connections.len()),
-                    Page::Equipment => Some(self.inference.items.len()),
-                    Page::Model => self.plan.as_ref().map(|p| p.joints.len()),
-                    _ => None,
-                };
-                let text = match count {
-                    Some(n) => format!("{name}   {n}"),
-                    None => name.to_string(),
-                };
-                let b = egui::Button::new(RichText::new(text).size(15.0).color(if sel { Color32::BLACK } else { FG })).fill(if sel { ACCENT } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).min_size(egui::vec2(ui.available_width(), 32.0));
-                if ui.add(b).clicked() {
-                    self.page = page;
+            },
+        );
+        let nav = Container::new(root.ctx(), Surface::Chrome);
+        nav.show_edge(
+            root,
+            nav.edge("nav", Edge::Left).exact_size(190.0).resizable(false),
+            egui::Frame::new().fill(BG2).inner_margin(egui::Margin::same(10)).stroke(Stroke::new(1.0, LINE)),
+            |ui| {
+                for (page, name, _) in Page::ALL.iter().copied() {
+                    let sel = self.page == page;
+                    let count = match page {
+                        Page::Tables => Some(self.tables.len()),
+                        Page::Connections => Some(self.settings.connections.len()),
+                        Page::Equipment => Some(self.inference.items.len()),
+                        Page::Model => self.plan.as_ref().map(|p| p.joints.len()),
+                        _ => None,
+                    };
+                    let text = match count {
+                        Some(n) => format!("{name}   {n}"),
+                        None => name.to_string(),
+                    };
+                    let b = egui::Button::new(RichText::new(text).size(15.0).color(if sel { Color32::BLACK } else { FG }))
+                        .fill(if sel { ACCENT } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .min_size(egui::vec2(ui.available_width(), 32.0));
+                    if ui.add(b).clicked() {
+                        self.page = page;
+                    }
                 }
-            }
-            ui.add_space(16.0);
-            ui.label(RichText::new("Rust core: ittoot-bridge\nOPC UA, PostgreSQL, SQL Server, MySQL").color(DIM).size(11.0));
-        });
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14))).show(root, |ui| match self.page {
+                ui.add_space(16.0);
+                ui.label(RichText::new("Rust core: ittoot-bridge\nOPC UA, PostgreSQL, SQL Server, MySQL").color(DIM).size(11.0));
+            },
+        );
+        let page = Container::new(root.ctx(), Surface::Viewport);
+        Container::show_central(root, page.central(), egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)), |ui| match self.page {
             Page::Settings => self.page_settings(ui),
             Page::Connections => self.page_connections(ui),
             Page::Tables => self.page_tables(ui),
@@ -232,7 +259,11 @@ impl App {
                 for (id, _tank, label, open) in &snap.hands {
                     let text = RichText::new(id.trim_start_matches("HV-")).size(12.0).color(if *open { BG } else { FG });
                     let b = egui::Button::new(text).fill(if *open { OK } else { BG3 });
-                    if ui.add(b).on_hover_text(format!("{label}: {}", if *open { "open (click to close)" } else { "closed (click to open)" })).clicked() {
+                    if ui
+                        .add(b)
+                        .on_hover_text(format!("{label}: {}", if *open { "open (click to close)" } else { "closed (click to open)" }))
+                        .clicked()
+                    {
                         ask.push(id.clone());
                     }
                 }
@@ -241,7 +272,9 @@ impl App {
                 ui.label(RichText::new(line).color(DIM).size(11.0));
             }
         });
-        if !ask.is_empty() && let Ok(mut v) = field.lock() {
+        if !ask.is_empty()
+            && let Ok(mut v) = field.lock()
+        {
             v.toggles.extend(ask);
         }
     }
@@ -256,7 +289,10 @@ impl App {
             for (i, p) in self.settings.projects.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     let w = ui.available_width() - 40.0;
-                    ui.add_sized([w, 24.0], egui::TextEdit::singleline(p).hint_text("Path to a TIA project (.ap18), or a folder of exported sources"));
+                    ui.add_sized(
+                        [w, 24.0],
+                        egui::TextEdit::singleline(p).hint_text("Path to a TIA project (.ap18), or a folder of exported sources"),
+                    );
                     if ui.button("\u{00d7}").clicked() {
                         remove = Some(i);
                     }
@@ -287,7 +323,11 @@ impl App {
             for (role, name) in [(AreaRole::Controls, "Controls data areas"), (AreaRole::Management, "Management data areas")] {
                 let n = self.settings.areas_of(role).count();
                 let sel = self.tab_role == role;
-                let b = egui::Button::new(RichText::new(format!("{name}  ({n})")).color(if sel { Color32::BLACK } else { FG })).fill(if sel { ACCENT } else { BG3 });
+                let b = egui::Button::new(RichText::new(format!("{name}  ({n})")).color(if sel { Color32::BLACK } else { FG })).fill(if sel {
+                    ACCENT
+                } else {
+                    BG3
+                });
                 if ui.add(b).clicked() {
                     self.tab_role = role;
                 }
@@ -395,7 +435,12 @@ impl App {
                     p.rect_filled(rect, 0.0, if sel { BG3 } else { BG2 });
                     p.rect_stroke(rect, 0.0, Stroke::new(1.0, if sel { ACCENT } else { LINE }), egui::StrokeKind::Inside);
                     p.text(rect.left_top() + egui::vec2(10.0, 7.0), Align2::LEFT_TOP, &c.name, FontId::proportional(15.0), FG);
-                    let sub = format!("{} \u{00b7} {} \u{00b7} {}", device_name(c.kind), protocol_name(c.protocol), if c.host.is_empty() { "-" } else { &c.host });
+                    let sub = format!(
+                        "{} \u{00b7} {} \u{00b7} {}",
+                        device_name(c.kind),
+                        protocol_name(c.protocol),
+                        if c.host.is_empty() { "-" } else { &c.host }
+                    );
                     p.text(rect.left_top() + egui::vec2(10.0, 27.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), DIM);
                     let (txt, col) = match self.tests.get(&c.id) {
                         Some(Ok(_)) => ("tested ok", OK),
@@ -469,7 +514,11 @@ impl App {
                         }
                         if c.protocol != Protocol::Simulated {
                             ui.label("User");
-                            ui.add(egui::TextEdit::singleline(&mut c.username).hint_text(if c.protocol == Protocol::SqlServer { "empty = sign in as the Windows user" } else { "empty = anonymous" }));
+                            ui.add(egui::TextEdit::singleline(&mut c.username).hint_text(if c.protocol == Protocol::SqlServer {
+                                "empty = sign in as the Windows user"
+                            } else {
+                                "empty = anonymous"
+                            }));
                             ui.end_row();
                             ui.label("Password");
                             let mut pw = self.secrets.get(&c.id).unwrap_or("").to_string();
@@ -540,7 +589,11 @@ impl App {
         });
         if self.tables.is_empty() {
             ui.add_space(20.0);
-            let msg = if self.build_job.is_some() { "Reading the data areas..." } else { "No tables yet. In Settings, give a project and press Auto-config, or add data areas with +." };
+            let msg = if self.build_job.is_some() {
+                "Reading the data areas..."
+            } else {
+                "No tables yet. In Settings, give a project and press Auto-config, or add data areas with +."
+            };
             ui.label(RichText::new(msg).color(DIM));
             return;
         }
@@ -552,7 +605,9 @@ impl App {
                 let mut pick = None;
                 for (i, t) in self.tables.iter().enumerate().filter(|(_, t)| t.role == role) {
                     let sel = i == self.active_table;
-                    let b = egui::Button::new(RichText::new(&t.title).size(13.0).color(if sel { Color32::BLACK } else { FG })).fill(if sel { ACCENT } else { BG3 }).min_size(egui::vec2(0.0, 22.0));
+                    let b = egui::Button::new(RichText::new(&t.title).size(13.0).color(if sel { Color32::BLACK } else { FG }))
+                        .fill(if sel { ACCENT } else { BG3 })
+                        .min_size(egui::vec2(0.0, 22.0));
                     if ui.add(b).clicked() {
                         pick = Some(i);
                     }
@@ -565,7 +620,12 @@ impl App {
         ui.add_space(6.0);
         let link_up = matches!(self.link_state, LinkState::Connected);
         let idx = self.active_table.min(self.tables.len() - 1);
-        let model_props: HashMap<String, ModelProperty> = self.plan.iter().flat_map(|p| p.joints.iter()).map(|j| (format!("{}.position", j.name), ModelProperty { class: TypeClass::Real })).collect();
+        let model_props: HashMap<String, ModelProperty> = self
+            .plan
+            .iter()
+            .flat_map(|p| p.joints.iter())
+            .map(|j| (format!("{}.position", j.name), ModelProperty { class: TypeClass::Real }))
+            .collect();
         for r in &mut self.tables[idx].rows {
             r.binding = self.bindings.iter().find(|b| b.key == r.key).map(|b| Binding { object: b.joint.clone(), property: "position".into() });
         }
@@ -574,7 +634,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&table.title).strong().size(16.0));
             let s = table.summary();
-            for (k, col) in [("ok", OK), ("unbound", DIM), ("missing in model", WARN), ("missing in PLC", ERROR), ("type mismatch", ERROR), ("not read", DIM)] {
+            for (k, col) in
+                [("ok", OK), ("unbound", DIM), ("missing in model", WARN), ("missing in PLC", ERROR), ("type mismatch", ERROR), ("not read", DIM)]
+            {
                 if let Some(n) = s.get(k) {
                     chip(ui, &format!("{n} {k}"), col);
                 }
@@ -591,7 +653,9 @@ impl App {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| f.is_empty() || r.label.to_lowercase().contains(&f) || r.comment.to_lowercase().contains(&f) || r.key.to_lowercase().contains(&f))
+            .filter(|(_, r)| {
+                f.is_empty() || r.label.to_lowercase().contains(&f) || r.comment.to_lowercase().contains(&f) || r.key.to_lowercase().contains(&f)
+            })
             .map(|(i, _)| i)
             .collect();
         const W: [f32; 5] = [360.0, 110.0, 150.0, 190.0, 130.0];
@@ -615,7 +679,12 @@ impl App {
                         cell(ui, W[1], &r.ty, DIM);
                         let v = r.plc.as_ref().map(|v| v.show()).unwrap_or_else(|| "\u{2014}".into());
                         cell(ui, W[2], &v, if r.plc.is_some() { INFO } else { DIM });
-                        cell(ui, W[3], r.binding.as_ref().map(|b| format!("{}.{}", b.object, b.property)).as_deref().unwrap_or("not on the model"), DIM);
+                        cell(
+                            ui,
+                            W[3],
+                            r.binding.as_ref().map(|b| format!("{}.{}", b.object, b.property)).as_deref().unwrap_or("not on the model"),
+                            DIM,
+                        );
                         let (t, c) = match r.status {
                             Agreement::Ok => ("ok", OK),
                             Agreement::Unbound => ("not on model yet", DIM),
@@ -636,7 +705,10 @@ impl App {
     fn page_equipment(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Equipment").heading());
-            ui.label(RichText::new("Sizes and positions worked out from the PLC data, where no FDS says. Change any number: yours always wins.").color(DIM));
+            ui.label(
+                RichText::new("Sizes and positions worked out from the PLC data, where no FDS says. Change any number: yours always wins.")
+                    .color(DIM),
+            );
         });
         if self.inference.items.is_empty() {
             ui.add_space(20.0);
@@ -656,43 +728,61 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             // top view: X across, Y down the page
-            diagram(ui, w, h, "Top view  (X across, Y up the page)", lx, ly, |p, map| {
-                for s in sensors.iter().filter(|s| s.axis == 0) {
-                    let (x, y) = map(s.pos, 0.0);
-                    tick(p, x, y, true, s.high_end);
-                }
-                for s in sensors.iter().filter(|s| s.axis == 1) {
-                    let (x, y) = map(0.0, s.pos);
-                    tick(p, x, y, false, s.high_end);
-                }
-                for (n, st) in stations.iter().enumerate() {
-                    if let Some(y) = st.y {
-                        let (x, y) = map(st.x, y);
-                        let half = 5.0;
-                        p.rect_filled(egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(2.0 * half, 2.0 * half)), 0.0, ACCENT);
-                        p.text(egui::pos2(x, y - 9.0), Align2::CENTER_BOTTOM, format!("{}", n + 1), FontId::proportional(11.0), FG);
+            diagram(
+                ui,
+                w,
+                h,
+                "Top view  (X across, Y up the page)",
+                lx,
+                ly,
+                |p, map| {
+                    for s in sensors.iter().filter(|s| s.axis == 0) {
+                        let (x, y) = map(s.pos, 0.0);
+                        tick(p, x, y, true, s.high_end);
                     }
-                }
-            }, true);
+                    for s in sensors.iter().filter(|s| s.axis == 1) {
+                        let (x, y) = map(0.0, s.pos);
+                        tick(p, x, y, false, s.high_end);
+                    }
+                    for (n, st) in stations.iter().enumerate() {
+                        if let Some(y) = st.y {
+                            let (x, y) = map(st.x, y);
+                            let half = 5.0;
+                            p.rect_filled(egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(2.0 * half, 2.0 * half)), 0.0, ACCENT);
+                            p.text(egui::pos2(x, y - 9.0), Align2::CENTER_BOTTOM, format!("{}", n + 1), FontId::proportional(11.0), FG);
+                        }
+                    }
+                },
+                true,
+            );
             // side view: X across, Z down
-            diagram(ui, w, h, "Side view  (X across, Z down)", lx, lz, |p, map| {
-                for s in sensors.iter().filter(|s| s.axis == 0) {
-                    let (x, y) = map(s.pos, 0.0);
-                    tick(p, x, y, true, s.high_end);
-                }
-                for s in sensors.iter().filter(|s| s.axis == 2) {
-                    let (x, y) = map(0.0, s.pos);
-                    tick(p, x, y, false, s.high_end);
-                }
-                for st in &stations {
-                    if let (Some(up), Some(down)) = (st.z_up, st.z_down) {
-                        let (x0, y0) = map(st.x, up);
-                        let (_, y1) = map(st.x, down);
-                        p.line_segment([egui::pos2(x0, y0), egui::pos2(x0, y1)], Stroke::new(2.0, ACCENT));
-                        p.rect_filled(egui::Rect::from_center_size(egui::pos2(x0, y1), egui::vec2(8.0, 4.0)), 0.0, ACCENT);
+            diagram(
+                ui,
+                w,
+                h,
+                "Side view  (X across, Z down)",
+                lx,
+                lz,
+                |p, map| {
+                    for s in sensors.iter().filter(|s| s.axis == 0) {
+                        let (x, y) = map(s.pos, 0.0);
+                        tick(p, x, y, true, s.high_end);
                     }
-                }
-            }, false);
+                    for s in sensors.iter().filter(|s| s.axis == 2) {
+                        let (x, y) = map(0.0, s.pos);
+                        tick(p, x, y, false, s.high_end);
+                    }
+                    for st in &stations {
+                        if let (Some(up), Some(down)) = (st.z_up, st.z_down) {
+                            let (x0, y0) = map(st.x, up);
+                            let (_, y1) = map(st.x, down);
+                            p.line_segment([egui::pos2(x0, y0), egui::pos2(x0, y1)], Stroke::new(2.0, ACCENT));
+                            p.rect_filled(egui::Rect::from_center_size(egui::pos2(x0, y1), egui::vec2(8.0, 4.0)), 0.0, ACCENT);
+                        }
+                    }
+                },
+                false,
+            );
         });
         ui.add_space(8.0);
         let mut set: Option<(String, Option<f64>)> = None;
@@ -717,10 +807,12 @@ impl App {
                             Confidence::Low => ("low", ERROR),
                         };
                         chip(ui, if it.overridden { "yours" } else { t }, if it.overridden { ACCENT } else { c });
-                        let r = ui.scope(|ui| {
-                            ui.set_max_width(620.0);
-                            ui.add(egui::Label::new(RichText::new(&it.method).color(DIM).size(12.0)).sense(Sense::hover()))
-                        }).inner;
+                        let r = ui
+                            .scope(|ui| {
+                                ui.set_max_width(620.0);
+                                ui.add(egui::Label::new(RichText::new(&it.method).color(DIM).size(12.0)).sense(Sense::hover()))
+                            })
+                            .inner;
                         r.on_hover_ui(|ui| {
                             ui.label(RichText::new("Evidence").strong());
                             for e in &it.evidence {
@@ -749,7 +841,9 @@ impl App {
     fn page_model(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Model").heading());
-            ui.label(RichText::new("The machine as parts and joints, built from the sizes in Equipment. Each joint follows a PLC signal.").color(DIM));
+            ui.label(
+                RichText::new("The machine as parts and joints, built from the sizes in Equipment. Each joint follows a PLC signal.").color(DIM),
+            );
         });
         // The model standard: ONE setting, saved where every agent and MCP reads it; the library sources it selects from
         self.model_standard_panel(ui);
@@ -765,8 +859,11 @@ impl App {
         };
         ui.add_space(4.0);
         if !self.roles.is_empty() {
-            let names: Vec<String> = self.roles.iter().map(|(r, l)| format!("{r} = {}", l.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", "))).collect();
-            ui.label(RichText::new(format!("Part names from the documentation ({}): {}", short(&self.roles_from), names.join("; "))).color(DIM).size(12.0));
+            let names: Vec<String> =
+                self.roles.iter().map(|(r, l)| format!("{r} = {}", l.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", "))).collect();
+            ui.label(
+                RichText::new(format!("Part names from the documentation ({}): {}", short(&self.roles_from), names.join("; "))).color(DIM).size(12.0),
+            );
         }
         for n in &plan.notes {
             ui.label(RichText::new(n).color(DIM).size(12.0));
@@ -815,7 +912,8 @@ impl App {
 
         // the devices: what each motor, sensor and peripheral shows, with its colour and a number
         ui.add_space(8.0);
-        let colours: HashMap<String, Color32> = ittoot_bridge::devices::body_colours(&plan, &self.shades).into_iter().map(|(n, c)| (n, Color32::from_rgb(c[0], c[1], c[2]))).collect();
+        let colours: HashMap<String, Color32> =
+            ittoot_bridge::devices::body_colours(&plan, &self.shades).into_iter().map(|(n, c)| (n, Color32::from_rgb(c[0], c[1], c[2]))).collect();
         let simulated_now = self.settings.active_link.is_none();
         panel(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -856,7 +954,8 @@ impl App {
         ui.add_space(8.0);
         let h = 230.0;
         let w = (ui.available_width() - 12.0) / 2.0;
-        let pose: HashMap<String, f64> = plan.joints.iter().map(|j| (j.name.clone(), self.joint_value(&j.name).unwrap_or(0.0).clamp(j.limits.0, j.limits.1))).collect();
+        let pose: HashMap<String, f64> =
+            plan.joints.iter().map(|j| (j.name.clone(), self.joint_value(&j.name).unwrap_or(0.0).clamp(j.limits.0, j.limits.1))).collect();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             scene(ui, w, h, &plan, &pose, true, &colours);
@@ -922,7 +1021,10 @@ impl App {
                     ui.label(RichText::new("waiting for Solidcraft to open its control channel...").color(DIM));
                 } else {
                     if m.is_local() {
-                        if start_button(ui, "START SOLIDCRAFT").on_hover_text("Opens Solidcraft on this PC with its control channel, then connects the bridge to it").clicked() {
+                        if start_button(ui, "START SOLIDCRAFT")
+                            .on_hover_text("Opens Solidcraft on this PC with its control channel, then connects the bridge to it")
+                            .clicked()
+                        {
                             act = ModelAct::Start;
                         }
                         if exe.is_none() {
@@ -938,57 +1040,70 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            egui::CollapsingHeader::new(RichText::new("Details of this model").color(DIM)).id_salt(("model-details", m.id.clone())).default_open(true).show(ui, |ui| {
-                egui::Grid::new(("model-form", m.id.clone())).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    ui.label("Name");
-                    ui.add_sized([300.0, 24.0], egui::TextEdit::singleline(&mut m.name));
-                    ui.end_row();
-                    ui.label("Address");
-                    ui.add_sized([300.0, 24.0], egui::TextEdit::singleline(&mut m.host).hint_text("127.0.0.1 starts it here; another PC's address connects to it"));
-                    ui.end_row();
-                    ui.label("Control port");
-                    let mut port = m.port.to_string();
-                    ui.add_sized([90.0, 24.0], egui::TextEdit::singleline(&mut port));
-                    m.port = port.trim().parse().unwrap_or(m.port);
-                    ui.end_row();
-                    ui.label("Token");
-                    ui.add_sized([300.0, 24.0], egui::TextEdit::singleline(&mut tok).password(true).hint_text("made for you when the bridge starts Solidcraft"));
-                    ui.end_row();
-                    if m.is_local() {
-                        ui.label("solidcraft.exe");
-                        ui.add_sized([520.0, 24.0], egui::TextEdit::singleline(&mut m.exe).hint_text(exe.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "path to solidcraft.exe".into())));
+            egui::CollapsingHeader::new(RichText::new("Details of this model").color(DIM))
+                .id_salt(("model-details", m.id.clone()))
+                .default_open(true)
+                .show(ui, |ui| {
+                    egui::Grid::new(("model-form", m.id.clone())).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                        ui.label("Name");
+                        ui.add_sized([300.0, 24.0], egui::TextEdit::singleline(&mut m.name));
                         ui.end_row();
-                        ui.label("Design to open");
-                        ui.add_sized([520.0, 24.0], egui::TextEdit::singleline(&mut m.design).hint_text("optional .sc file"));
+                        ui.label("Address");
+                        ui.add_sized(
+                            [300.0, 24.0],
+                            egui::TextEdit::singleline(&mut m.host).hint_text("127.0.0.1 starts it here; another PC's address connects to it"),
+                        );
                         ui.end_row();
-                        ui.label("Software render");
-                        ui.checkbox(&mut m.cpu_render, "for a PC whose graphics card cannot be read back");
+                        ui.label("Control port");
+                        let mut port = m.port.to_string();
+                        ui.add_sized([90.0, 24.0], egui::TextEdit::singleline(&mut port));
+                        m.port = port.trim().parse().unwrap_or(m.port);
                         ui.end_row();
-                    }
-                    ui.label("Model project");
-                    let shown = if m.model_project.is_empty() { "the one the page works on".to_string() } else { m.model_project.clone() };
-                    egui::ComboBox::from_id_salt(("model-of", m.id.clone())).width(320.0).selected_text(shown).show_ui(ui, |ui| {
-                        if ui.selectable_label(m.model_project.is_empty(), "the one the page works on").clicked() {
-                            m.model_project.clear();
+                        ui.label("Token");
+                        ui.add_sized(
+                            [300.0, 24.0],
+                            egui::TextEdit::singleline(&mut tok).password(true).hint_text("made for you when the bridge starts Solidcraft"),
+                        );
+                        ui.end_row();
+                        if m.is_local() {
+                            ui.label("solidcraft.exe");
+                            ui.add_sized(
+                                [520.0, 24.0],
+                                egui::TextEdit::singleline(&mut m.exe)
+                                    .hint_text(exe.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "path to solidcraft.exe".into())),
+                            );
+                            ui.end_row();
+                            ui.label("Design to open");
+                            ui.add_sized([520.0, 24.0], egui::TextEdit::singleline(&mut m.design).hint_text("optional .sc file"));
+                            ui.end_row();
+                            ui.label("Software render");
+                            ui.checkbox(&mut m.cpu_render, "for a PC whose graphics card cannot be read back");
+                            ui.end_row();
                         }
-                        for mp in &self.model_projects {
-                            if ui.selectable_label(m.model_project == mp.name, &mp.name).clicked() {
-                                m.model_project = mp.name.clone();
+                        ui.label("Model project");
+                        let shown = if m.model_project.is_empty() { "the one the page works on".to_string() } else { m.model_project.clone() };
+                        egui::ComboBox::from_id_salt(("model-of", m.id.clone())).width(320.0).selected_text(shown).show_ui(ui, |ui| {
+                            if ui.selectable_label(m.model_project.is_empty(), "the one the page works on").clicked() {
+                                m.model_project.clear();
                             }
-                        }
+                            for mp in &self.model_projects {
+                                if ui.selectable_label(m.model_project == mp.name, &mp.name).clicked() {
+                                    m.model_project = mp.name.clone();
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Notes");
+                        ui.add_sized([520.0, 24.0], egui::TextEdit::singleline(&mut m.notes));
+                        ui.end_row();
                     });
-                    ui.end_row();
-                    ui.label("Notes");
-                    ui.add_sized([520.0, 24.0], egui::TextEdit::singleline(&mut m.notes));
-                    ui.end_row();
+                    for p in m.problems() {
+                        ui.label(RichText::new(format!("! {p}")).color(WARN).size(12.0));
+                    }
+                    if many && ui.button("Remove this model").clicked() {
+                        act = ModelAct::Remove;
+                    }
                 });
-                for p in m.problems() {
-                    ui.label(RichText::new(format!("! {p}")).color(WARN).size(12.0));
-                }
-                if many && ui.button("Remove this model").clicked() {
-                    act = ModelAct::Remove;
-                }
-            });
             if !self.export_msg.is_empty() {
                 ui.label(RichText::new(&self.export_msg).color(DIM).size(12.0));
             }
@@ -1084,7 +1199,8 @@ impl App {
                             s.send(work::PushMsg::SaveAs(p));
                         }
                     }
-                    r.status = if unsaved { "building... (not saved: give the job a number first, then build again)".into() } else { "building...".into() };
+                    r.status =
+                        if unsaved { "building... (not saved: give the job a number first, then build again)".into() } else { "building...".into() };
                 }
             }
         }
@@ -1212,7 +1328,9 @@ impl App {
         if !synced && twinlib::read_look(&dir) != Some(self.settings.model_look) && twinlib::write_look(&dir, self.settings.model_look).is_err() {
             ui.label(RichText::new(format!("could not save the look in {}", dir.display())).color(WARN));
         }
-        if (changed || (!synced && twinlib::read_standard(&dir) != Some(self.settings.model_standard))) && twinlib::write_standard(&dir, self.settings.model_standard).is_err() {
+        if (changed || (!synced && twinlib::read_standard(&dir) != Some(self.settings.model_standard)))
+            && twinlib::write_standard(&dir, self.settings.model_standard).is_err()
+        {
             ui.label(RichText::new(format!("could not save the model standard in {}", dir.display())).color(WARN));
         }
         if sources_changed && twinlib::write_sources(&dir, &self.settings.library_sources).is_err() {
@@ -1248,7 +1366,9 @@ impl App {
         let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
         let safe = if first { safe } else { format!("{safe}__{}", model.replace(|c: char| !c.is_alphanumeric(), "_")) };
         // in the job's folder when there is a job number: Models\<model project>\deployment (another Solidcraft adds its id)
-        if let Some(d) = ittoot_bridge::job::deployment_dir(&self.settings.job, own.as_deref().or(self.settings.model_project.as_deref()).unwrap_or("Default")) {
+        if let Some(d) =
+            ittoot_bridge::job::deployment_dir(&self.settings.job, own.as_deref().or(self.settings.model_project.as_deref()).unwrap_or("Default"))
+        {
             return if first { d } else { d.join(model.replace(|c: char| !c.is_alphanumeric(), "_")) };
         }
         crate::data_dir().join("deployments").join(safe)
@@ -1269,7 +1389,10 @@ impl App {
             job: &self.settings.job.title(),
         });
         match d.save(&dir) {
-            Ok(_) => format!("Deployment record saved in {}: deployment.json, model-script.json, REBUILD.txt (journal.jsonl grows as the model is built in Solidcraft).", dir.display()),
+            Ok(_) => format!(
+                "Deployment record saved in {}: deployment.json, model-script.json, REBUILD.txt (journal.jsonl grows as the model is built in Solidcraft).",
+                dir.display()
+            ),
             Err(e) => format!("Could not save the deployment record: {e}"),
         }
     }
@@ -1285,8 +1408,11 @@ impl App {
     // --------------------------------------------------------------- Databases
     fn page_databases(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Databases").heading());
-        ui.label(RichText::new("PostgreSQL, SQL Server and MySQL, read only. Tables are listed from the server and shown a page at a time.").color(DIM));
-        let dbs: Vec<(String, String)> = self.settings.connections.iter().filter(|c| c.is_database()).map(|c| (c.id.clone(), c.name.clone())).collect();
+        ui.label(
+            RichText::new("PostgreSQL, SQL Server and MySQL, read only. Tables are listed from the server and shown a page at a time.").color(DIM),
+        );
+        let dbs: Vec<(String, String)> =
+            self.settings.connections.iter().filter(|c| c.is_database()).map(|c| (c.id.clone(), c.name.clone())).collect();
         if dbs.is_empty() {
             ui.add_space(16.0);
             ui.label(RichText::new("No database connections yet. Add one on the Connections page.").color(DIM));
@@ -1364,7 +1490,12 @@ impl App {
     // --------------------------------------------------------------- Documents
     fn page_documents(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Documents").heading());
-        ui.label(RichText::new("Folders holding the drawings, schematics, CAD models, FDS, DDS, briefs, photos and code. The status shows what a model still needs.").color(DIM));
+        ui.label(
+            RichText::new(
+                "Folders holding the drawings, schematics, CAD models, FDS, DDS, briefs, photos and code. The status shows what a model still needs.",
+            )
+            .color(DIM),
+        );
         ui.add_space(6.0);
         let mut remove = None;
         panel(ui, |ui| {
@@ -1406,31 +1537,47 @@ impl App {
         heading(ui, "Files");
         let mut change: Option<(std::path::PathBuf, DocKind)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let kinds = [DocKind::PlcCode, DocKind::HmiCode, DocKind::IoList, DocKind::Fds, DocKind::Dds, DocKind::Brief, DocKind::Booklet, DocKind::Drawing, DocKind::Schematic, DocKind::Cad, DocKind::Photo, DocKind::Other];
+            let kinds = [
+                DocKind::PlcCode,
+                DocKind::HmiCode,
+                DocKind::IoList,
+                DocKind::Fds,
+                DocKind::Dds,
+                DocKind::Brief,
+                DocKind::Booklet,
+                DocKind::Drawing,
+                DocKind::Schematic,
+                DocKind::Cad,
+                DocKind::Photo,
+                DocKind::Other,
+            ];
             for k in kinds {
                 let docs: Vec<_> = self.intake.docs.iter().filter(|d| d.kind == k).collect();
                 if docs.is_empty() {
                     continue;
                 }
-                egui::CollapsingHeader::new(RichText::new(format!("{}  ({})", k.label(), docs.len())).strong()).id_salt(("kind", k.label())).default_open(k != DocKind::PlcCode && k != DocKind::Other).show(ui, |ui| {
-                    for d in docs.iter().take(150) {
-                        ui.horizontal(|ui| {
-                            let mut kind = d.kind;
-                            egui::ComboBox::from_id_salt(&d.path).width(110.0).selected_text(kind.label()).show_ui(ui, |ui| {
-                                for k2 in kinds {
-                                    ui.selectable_value(&mut kind, k2, k2.label());
+                egui::CollapsingHeader::new(RichText::new(format!("{}  ({})", k.label(), docs.len())).strong())
+                    .id_salt(("kind", k.label()))
+                    .default_open(k != DocKind::PlcCode && k != DocKind::Other)
+                    .show(ui, |ui| {
+                        for d in docs.iter().take(150) {
+                            ui.horizontal(|ui| {
+                                let mut kind = d.kind;
+                                egui::ComboBox::from_id_salt(&d.path).width(110.0).selected_text(kind.label()).show_ui(ui, |ui| {
+                                    for k2 in kinds {
+                                        ui.selectable_value(&mut kind, k2, k2.label());
+                                    }
+                                });
+                                if kind != d.kind {
+                                    change = Some((d.path.clone(), kind));
                                 }
+                                ui.add(egui::Label::new(RichText::new(d.path.display().to_string()).color(DIM).size(12.0)).truncate());
                             });
-                            if kind != d.kind {
-                                change = Some((d.path.clone(), kind));
-                            }
-                            ui.add(egui::Label::new(RichText::new(d.path.display().to_string()).color(DIM).size(12.0)).truncate());
-                        });
-                    }
-                    if docs.len() > 150 {
-                        ui.label(RichText::new(format!("... and {} more", docs.len() - 150)).color(DIM));
-                    }
-                });
+                        }
+                        if docs.len() > 150 {
+                            ui.label(RichText::new(format!("... and {} more", docs.len() - 150)).color(DIM));
+                        }
+                    });
             }
         });
         if let Some((p, k)) = change {
@@ -1459,7 +1606,13 @@ fn scene(ui: &mut Ui, w: f32, h: f32, plan: &ModelPlan, pose: &HashMap<String, f
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, BG2);
     p.rect_stroke(rect, 0.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-    p.text(rect.left_top() + egui::vec2(10.0, 8.0), Align2::LEFT_TOP, if top { "Live: top view" } else { "Live: side view" }, FontId::proportional(13.0), DIM);
+    p.text(
+        rect.left_top() + egui::vec2(10.0, 8.0),
+        Align2::LEFT_TOP,
+        if top { "Live: top view" } else { "Live: side view" },
+        FontId::proportional(13.0),
+        DIM,
+    );
     let [ex, ey, ez] = plan.envelope;
     let vertical = if top { ey } else { ez };
     let area = egui::Rect::from_min_max(rect.left_top() + egui::vec2(20.0, 34.0), rect.right_bottom() - egui::vec2(20.0, 14.0));
@@ -1515,7 +1668,16 @@ fn tick(p: &egui::Painter, x: f32, y: f32, horizontal_axis: bool, high: bool) {
 
 /// A to-scale outline of the working envelope. `draw` gets the painter and a map from machine
 /// coordinates (mm) to the screen. `y_up` puts Y up the page (a top view); otherwise Z hangs down.
-fn diagram(ui: &mut Ui, w: f32, h: f32, title: &str, lx: Option<f64>, ly: Option<f64>, draw: impl FnOnce(&egui::Painter, &dyn Fn(f64, f64) -> (f32, f32)), y_up: bool) {
+fn diagram(
+    ui: &mut Ui,
+    w: f32,
+    h: f32,
+    title: &str,
+    lx: Option<f64>,
+    ly: Option<f64>,
+    draw: impl FnOnce(&egui::Painter, &dyn Fn(f64, f64) -> (f32, f32)),
+    y_up: bool,
+) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, BG2);

@@ -3,7 +3,7 @@
 //! lowered into the liquid while the level drains; dropped on the rim (rope goes slack).
 //! usage: physvideo <design folder> <control port> <marker log file> [shots folder]
 //! Every marker line is `ms-since-epoch name`, so the screen recording can be cut by the wall clock.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,13 +15,13 @@ fn app() -> solidcraft_control::auth::App {
 const SCRIPT: &[(f64, f64, f64, f64)] = &[
     (0.0, 0.0, 0.0, 0.0),
     (0.4, 0.0, 0.0, 0.0),
-    (2.4, 6000.0, 0.0, 0.0),   // 1 fast carry: the jig swings
+    (2.4, 6000.0, 0.0, 0.0), // 1 fast carry: the jig swings
     (6.5, 6000.0, 0.0, 0.0),
-    (10.5, 0.0, 0.0, 0.0),     // slow return, swing dies
+    (10.5, 0.0, 0.0, 0.0), // slow return, swing dies
     (11.0, 0.0, 0.0, 0.0),
-    (13.0, 6000.0, 0.0, 0.0),  // 2 the same move, sway reduced
+    (13.0, 6000.0, 0.0, 0.0), // 2 the same move, sway reduced
     (16.5, 6000.0, 0.0, 0.0),
-    (19.5, 1500.0, 0.0, 0.0),  // to the tank
+    (19.5, 1500.0, 0.0, 0.0), // to the tank
     (21.0, 1500.0, 0.0, 0.0),
     (23.0, 1500.0, 0.0, 1000.0), // lower into the liquid
     (24.5, 1500.0, 0.0, 1000.0),
@@ -85,12 +85,19 @@ fn main() -> Result<(), String> {
     let shots = args.get(4).cloned();
     // FRAMES_DIR set: fixed 1/30 s steps, one engine screenshot per step (smooth, independent of how fast the engine runs)
     let frames_dir = std::env::var("FRAMES_DIR").ok();
-    let design: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let script: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default())).map_err(|e| format!("no token: {e}"))?;
+    let design: Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/design.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let script: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/model-script.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let token = std::fs::read_to_string(format!("{}/SolidCraft/control/{port}.token", std::env::var("LOCALAPPDATA").unwrap_or_default()))
+        .map_err(|e| format!("no token: {e}"))?;
     let mut conn = solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim()));
     let mut run = |c: &str, p: Value| conn.ask("engine.execute", json!({"command": c, "params": p})).map_err(|e| format!("{c}: {e}"));
-    let ask = |m: &str, p: Value| solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim())).ask(m, p).map_err(|e| format!("{m}: {e}"));
+    let ask = |m: &str, p: Value| {
+        solidcraft_control::client::Connection::new(app(), &format!("127.0.0.1:{port}"), Some(token.trim()))
+            .ask(m, p)
+            .map_err(|e| format!("{m}: {e}"))
+    };
     let mut marks = std::fs::File::create(marks_path).map_err(|e| e.to_string())?;
     let mut mark = |name: &str, tv: f64| {
         let _ = writeln!(marks, "{} {}", if std::env::var("FRAMES_DIR").is_ok() { (tv * 1000.0) as u128 } else { ms() }, name);
@@ -118,7 +125,14 @@ fn main() -> Result<(), String> {
         (23.0, "drain_open", json!({"flow": {"drain_open": 1.0, "drain_dn_mm": 90.0}})),
     ];
     events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-    let mut marks_at: Vec<(f64, &str)> = vec![(0.4, "scene1_fast_carry"), (11.0, "scene2_same_move_reduced"), (21.0, "scene3_lower"), (26.0, "scene3_wall"), (33.0, "scene4_over_rim"), (35.0, "scene4_drop")];
+    let mut marks_at: Vec<(f64, &str)> = vec![
+        (0.4, "scene1_fast_carry"),
+        (11.0, "scene2_same_move_reduced"),
+        (21.0, "scene3_lower"),
+        (26.0, "scene3_wall"),
+        (33.0, "scene4_over_rim"),
+        (35.0, "scene4_drop"),
+    ];
 
     // settle, then go
     std::thread::sleep(Duration::from_millis(500));
@@ -160,10 +174,21 @@ fn main() -> Result<(), String> {
         let r = &r["result"];
         if t >= next_log {
             next_log += 0.5;
-            let x = r["drives"].as_array().and_then(|a| a.iter().find(|d| d["joint"] == "Gantry X")).map(|d| d["value"].to_string()).unwrap_or_default();
-            let sx = r["drives"].as_array().and_then(|a| a.iter().find(|d| d["joint"] == "Sway Ry")).map(|d| d["value"].to_string()).unwrap_or_default();
-            let rock: Vec<String> = r["drives"].as_array().into_iter().flatten().filter(|d| d["joint"].as_str().is_some_and(|j| j.starts_with("Tank T2 Rock"))).map(|d| format!("{:.2}", d["value"].as_f64().unwrap_or(0.0))).collect();
-            println!("t {t:5.1} rockT2 {rock:?} cmd x {:6.0} z {:6.0} carrier x {x} swayRy {sx} blocked {} hits {} levels {} {}", c[0], c[2], r["blocked"], r["hits"], r["levels"], r["message"]);
+            let x =
+                r["drives"].as_array().and_then(|a| a.iter().find(|d| d["joint"] == "Gantry X")).map(|d| d["value"].to_string()).unwrap_or_default();
+            let sx =
+                r["drives"].as_array().and_then(|a| a.iter().find(|d| d["joint"] == "Sway Ry")).map(|d| d["value"].to_string()).unwrap_or_default();
+            let rock: Vec<String> = r["drives"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|d| d["joint"].as_str().is_some_and(|j| j.starts_with("Tank T2 Rock")))
+                .map(|d| format!("{:.2}", d["value"].as_f64().unwrap_or(0.0)))
+                .collect();
+            println!(
+                "t {t:5.1} rockT2 {rock:?} cmd x {:6.0} z {:6.0} carrier x {x} swayRy {sx} blocked {} hits {} levels {} {}",
+                c[0], c[2], r["blocked"], r["hits"], r["levels"], r["message"]
+            );
         }
         if let Some(s) = &shots
             && t >= next_shot
