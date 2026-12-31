@@ -2182,7 +2182,11 @@ impl Batches {
                 Some((tess, encoder)) => self.planned(device, tess, encoder, &sc.planned, donor.as_deref_mut()),
                 None => Vec::new(),
             };
-            self.instanced = self.instanced(device, &sc.instanced, donor.as_deref());
+            // The model's, hover's and selection's instances share one cache of triangles on the
+            // GPU: what none of the three uses goes once all three are in.
+            let mut used = std::collections::HashSet::new();
+            let before = std::mem::take(&mut self.instanced);
+            self.instanced = self.instanced(device, &sc.instanced, donor.as_deref(), &mut used, before);
             self.indirect = if indirect::supported(device) { indirect::Indirect::new(device, &self.instanced, self.indirect.as_ref()) } else { None };
             self.hover_planned = sc.hover_planned.clone();
             self.selected_planned = sc.selected_planned.clone();
@@ -2190,8 +2194,11 @@ impl Batches {
             self.selected_blocks = sc.selected_blocks.clone();
             self.recoloured = sc.recoloured.clone();
             self.lit_edges = sc.lit_edges.clone();
-            self.hover_instanced = self.instanced(device, &sc.hover_instanced, donor.as_deref());
-            self.selected_instanced = self.instanced(device, &sc.selected_instanced, donor.as_deref());
+            let before = std::mem::take(&mut self.hover_instanced);
+            self.hover_instanced = self.instanced(device, &sc.hover_instanced, donor.as_deref(), &mut used, before);
+            let before = std::mem::take(&mut self.selected_instanced);
+            self.selected_instanced = self.instanced(device, &sc.selected_instanced, donor.as_deref(), &mut used, before);
+            self.instanced_tris.retain(|key, _| used.contains(key));
             let mut kept = std::mem::take(&mut self.blocks);
             let mut order = Vec::with_capacity(sc.blocks.len());
             let mut geometry = 0;
@@ -2292,21 +2299,56 @@ impl Batches {
     }
 
     /// The instanced meshes on the GPU: triangles uploaded once per key (kept while the key comes
-    /// back with the same bytes), placements every time.
-    fn instanced(&mut self, device: &wgpu::Device, meshes: &[InstancedMesh], donor: Option<&Batches>) -> Vec<InstancedDraw> {
-        let mut kept = std::mem::take(&mut self.instanced_tris);
+    /// back with the same bytes). A mesh that comes back as it was in `before` (the same
+    /// triangles, levels, look and placements) keeps its draw: its placement buffers, the
+    /// placements culled into them and the shadow map's buffer. Only a mesh whose placements
+    /// changed (a part that moved) gets new ones: a factory model has thousands of instanced
+    /// meshes, and making all their buffers again took seconds on each joint move.
+    ///
+    /// `used` collects the keys drawn: the caller drops the others once every scene list sharing
+    /// the cache is in. (Taking the cache here lost it whenever a later list, such as an empty
+    /// hover list, had none of its meshes, and the next scene uploaded every instanced mesh
+    /// again: hundreds of megabytes for a factory model on each joint move.)
+    fn instanced(
+        &mut self,
+        device: &wgpu::Device,
+        meshes: &[InstancedMesh],
+        donor: Option<&Batches>,
+        used: &mut std::collections::HashSet<usize>,
+        before: Vec<InstancedDraw>,
+    ) -> Vec<InstancedDraw> {
+        let mut before: std::collections::HashMap<(usize, InstanceLook), InstancedDraw> =
+            before.into_iter().filter_map(|d| Some(((Arc::as_ptr(&d.levels.first()?.src) as usize, d.look), d))).collect();
         let mut out = Vec::with_capacity(meshes.len());
         for m in meshes {
             let count = u32::try_from(m.count()).unwrap_or(u32::MAX);
             if count == 0 {
                 continue;
             }
-            let placements = m.instances.get(..count as usize * INSTANCE_SIZE).unwrap_or_default().to_vec();
+            let placements = m.instances.get(..count as usize * INSTANCE_SIZE).unwrap_or_default();
+            let same = |d: &InstancedDraw| {
+                d.closed == m.closed
+                    && d.placements == placements
+                    && d.levels.len() == 1 + m.levels.len()
+                    && d.levels.iter().zip(std::iter::once((&m.tris, 0.0f32)).chain(m.levels.iter().map(|(t, e)| (t, *e)))).all(
+                        |(l, (tris, error))| {
+                            Arc::ptr_eq(&l.src, tris)
+                                && l.error.to_bits() == error.to_bits()
+                                && self.instanced_tris.contains_key(&(Arc::as_ptr(tris) as usize))
+                        },
+                    )
+            };
+            if let Some(d) = before.remove(&(Arc::as_ptr(&m.tris) as usize, m.look)).filter(same) {
+                used.extend(d.levels.iter().map(|l| Arc::as_ptr(&l.src) as usize));
+                out.push(d);
+                continue;
+            }
+            let placements = placements.to_vec();
             let mut levels = Vec::with_capacity(1 + m.levels.len());
             for (i, (tris, error)) in std::iter::once((&m.tris, 0.0f32)).chain(m.levels.iter().map(|(t, e)| (t, *e))).enumerate() {
                 let key = Arc::as_ptr(tris) as usize;
                 let shared = || donor?.instanced_tris.get(&key).filter(|(b, _)| Arc::ptr_eq(b, tris)).cloned();
-                let gpu = match kept.remove(&key).or_else(|| self.instanced_tris.remove(&key)).filter(|(b, _)| Arc::ptr_eq(b, tris)).or_else(shared) {
+                let gpu = match self.instanced_tris.get(&key).filter(|(b, _)| Arc::ptr_eq(b, tris)).cloned().or_else(shared) {
                     Some(t) => t,
                     None => match SharedGpu::new(device, tris) {
                         Some(g) => {
@@ -2324,10 +2366,19 @@ impl Batches {
                 self.uploads.placements += placements.len() as u64;
                 let count = if i == 0 { count } else { 0 };
                 levels.push(LevelDraw { tris: gpu.1.clone(), src: tris.clone(), flat: tris.flat, error, instances, count });
+                used.insert(key);
                 self.instanced_tris.insert(key, gpu);
             }
             if !levels.is_empty() {
-                out.push(InstancedDraw { look: m.look, closed: m.closed, levels, bounds: m.tris.bounds, placements, shown: None, every: Arc::default() });
+                out.push(InstancedDraw {
+                    look: m.look,
+                    closed: m.closed,
+                    levels,
+                    bounds: m.tris.bounds,
+                    placements,
+                    shown: None,
+                    every: Arc::default(),
+                });
             }
         }
         out

@@ -292,6 +292,55 @@ fn appearance_edits_upload_palette_rows_only() {
     assert!(glass.palette > 0, "it writes the palette: {glass:?}");
 }
 
+/// A part placed several times is drawn as instances of one shared mesh, uploaded once: a later
+/// scene change elsewhere (a colour edit of another body) uploads none of its triangles or
+/// placements again.
+/// The model's, hover's and selection's instances share the GPU's cache of triangles; an empty
+/// hover list used to empty it, so every scene change uploaded every instanced mesh again (a
+/// factory model: 440 MB and 10 s for each joint the twin moved). Skipped without a GPU adapter.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn instanced_meshes_are_uploaded_once_across_scene_changes() {
+    const SIZE: u32 = 64;
+    let Some(mut frames) = crate::gpu::OffscreenFrames::new(SIZE, false) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut app = SolveApp::new(Session::default(), Services::default());
+    app.ui.ground_shadow = false;
+    app.set_origin_shown(false);
+    app.viewport.gpu =
+        Some(crate::gpu::GpuTarget { format: egui_wgpu::wgpu::TextureFormat::Rgba8Unorm, depth: None, samples: 1, tess: false, oit: false });
+    let part = app.run("component.create", json!({"name": "Part", "grounded": false})).unwrap();
+    app.run("solid.cylinder", json!({"base": [0, 0, 0], "diameter": 10, "height": 12, "body_name": "Pin"})).unwrap();
+    app.run("component.activate", json!({"component": 0})).unwrap();
+    for x in [20, 40] {
+        app.run("occurrence.copy", json!({"component": part["component"], "translate": [x, 0, 0]})).unwrap();
+    }
+    app.run("solid.box", json!({"length": 60, "width": 20, "height": 4, "corner": [-10, -10, -4], "body_name": "Base"})).unwrap();
+    app.fit_view();
+    let base = app.session.world_state().unwrap().bodies.iter().find(|b| b.name.starts_with("Base")).unwrap().name.clone();
+    let highlight: crate::gpu::SceneSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let mut key = 0;
+    let mut draw = |app: &SolveApp| {
+        key += 1;
+        let scene = build_scene(app);
+        let instanced = scene.instanced.iter().map(|m| m.tris.vertices.len() as u64).sum::<u64>();
+        let slot: crate::gpu::SceneSlot = std::sync::Arc::new(std::sync::Mutex::new(Some(scene)));
+        frames.frame(crate::scale_tests::view_frame(app, SIZE, (key, &slot), (0, &highlight)));
+        (frames.uploads(), instanced)
+    };
+    let (cold, instanced) = draw(&app);
+    assert!(instanced > 0, "the placed pins are drawn as instances");
+    assert!(cold.geometry >= instanced, "the first scene uploads the shared triangles: {cold:?}");
+    for colour in ["#336699", "#993366"] {
+        app.run("appearance.assign", json!({"bodies": [&base], "color": colour})).unwrap();
+        let (again, _) = draw(&app);
+        assert_eq!(again.geometry, 0, "the pins' triangles are not uploaded again: {again:?}");
+        assert_eq!(again.placements, 0, "nor their placements, which did not change: {again:?}");
+    }
+}
+
 /// A body out of the view is left out of its block's draws: two boxes far apart, drawn with
 /// both in view and then with the camera on one of them, draw half the triangles. Skipped
 /// without a GPU adapter.

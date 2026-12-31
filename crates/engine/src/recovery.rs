@@ -6,6 +6,11 @@
 //! has unsaved changes it hasn't written yet; a design with nothing unsaved has no entry. An
 //! entry whose lock nobody holds belongs to an app that crashed (or closed with unsaved changes):
 //! the next launch offers to recover it.
+//!
+//! A change that only moves the assembly (joint values and occurrence placements: a person or a
+//! live link driving joints) is written as `<id>.pose.json` beside the last full autosave instead
+//! of the whole design again: a factory model takes a minute and gigabytes of memory to write in
+//! full, while its pose is a few kilobytes. Recovering applies the pose to that autosave.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
@@ -132,6 +137,60 @@ fn design_file(dir: &Path, id: &str) -> PathBuf {
     solidcraft_io::DESIGN_EXTS.iter().map(|ext| file(dir, id, ext)).find(|p| p.is_file()).unwrap_or_else(|| file(dir, id, solidcraft_io::DESIGN_EXT))
 }
 
+/// The pose written since the last full autosave (`<id>.pose.json`).
+const POSE_EXT: &str = "pose.json";
+
+/// A pose file is small (joints and placements); a damaged or hostile one must not exhaust memory.
+const MAX_POSE_BYTES: u64 = 64 << 20;
+
+/// Every file of an entry but its lock.
+fn entry_exts() -> impl Iterator<Item = &'static str> {
+    ["json", POSE_EXT].into_iter().chain(solidcraft_io::DESIGN_EXTS.iter().copied())
+}
+
+/// How the assembly stands: what driving joints changes in a design.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Pose {
+    joints: Vec<solidcraft_doc::joints::Joint>,
+    occurrences: Vec<solidcraft_doc::Occurrence>,
+}
+
+impl Pose {
+    fn of(doc: &Document) -> Pose {
+        Pose { joints: doc.assembly.joints.clone(), occurrences: doc.occurrences.clone() }
+    }
+
+    fn apply(self, doc: &mut Document) {
+        doc.assembly.joints = self.joints;
+        doc.occurrences = self.occurrences;
+    }
+}
+
+/// `now` is `base` with only its pose changed. Cheap for a large design: mesh arrays shared
+/// between the two compare by address ([`solidcraft_doc::MeshData`]).
+fn only_pose_differs(base: &Document, now: &Document) -> bool {
+    if base.assembly.joints.len() != now.assembly.joints.len() || base.occurrences.len() != now.occurrences.len() {
+        return false;
+    }
+    let mut posed = base.clone();
+    Pose::of(now).apply(&mut posed);
+    posed == *now
+}
+
+/// The pose file of an entry, if it has a readable one.
+fn read_pose(path: &Path) -> Option<Pose> {
+    let file = File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_POSE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_POSE_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
 fn file(dir: &Path, id: &str, ext: &str) -> PathBuf {
     dir.join(format!("{id}.{ext}"))
 }
@@ -176,7 +235,15 @@ pub fn load(dir: &Path, id: &str) -> Result<(Document, Entry)> {
     let path = design_file(dir, id);
     let bytes = solidcraft_io::limits::read(&path.to_string_lossy(), solidcraft_io::limits::Kind::Design)
         .map_err(|e| EngineError::Other(format!("recovered design `{id}`: {e}")))?;
-    Ok((solidcraft_io::read_design(&bytes)?, entry))
+    let mut doc = solidcraft_io::read_design(&bytes)?;
+    // A pose written after that autosave (the assembly moved since): it is the newer state.
+    if let Some(pose) = read_pose(&file(dir, id, POSE_EXT))
+        && pose.joints.len() == doc.assembly.joints.len()
+        && pose.occurrences.len() == doc.occurrences.len()
+    {
+        pose.apply(&mut doc);
+    }
+    Ok((doc, entry))
 }
 
 /// Delete an entry. Only a real one: `<id>.json` must describe entry `id` and its design must
@@ -186,7 +253,7 @@ pub fn remove(dir: &Path, id: &str) -> Result<()> {
     if !is_entry {
         return Err(EngineError::Other(format!("no recovered design `{id}`")));
     }
-    for ext in ["json", "lock"].into_iter().chain(solidcraft_io::DESIGN_EXTS) {
+    for ext in entry_exts().chain(["lock"]) {
         let _ = fs::remove_file(file(dir, id, ext));
     }
     Ok(())
@@ -249,6 +316,9 @@ pub struct Autosaver {
     lock: Option<File>,
     /// The design and what was hidden at the last autosave.
     last: Option<(Arc<Document>, crate::Visibility)>,
+    /// The design and what was hidden at the last FULL autosave (`<id>.sc`): a later change of
+    /// its pose alone is written as `<id>.pose.json` against it.
+    full: Option<(Arc<Document>, crate::Visibility)>,
     last_at: Instant,
     has_entry: bool,
     /// The autosave being written on a worker thread: the design and what was hidden as it
@@ -271,6 +341,7 @@ impl Drop for Autosaver {
 struct Writing {
     doc: Arc<Document>,
     visibility: crate::Visibility,
+    pose: bool,
     done: std::sync::mpsc::Receiver<Result<()>>,
 }
 
@@ -281,12 +352,24 @@ struct Snapshot {
     doc: Arc<Document>,
     visibility: crate::Visibility,
     path: Option<String>,
+    /// Only the pose differs from the last full autosave: write that alone.
+    pose: bool,
 }
 
 impl Snapshot {
     /// Write the design and its entry (the slow part: serialising and compressing the design).
     fn write(&self) -> Result<()> {
         let io = |e: std::io::Error| EngineError::Other(format!("autosave: {e}"));
+        if self.pose {
+            let pose = serde_json::to_vec(&Pose::of(&self.doc)).map_err(|e| EngineError::Other(e.to_string()))?;
+            solidcraft_io::write_atomic(&file(&self.dir, &self.id, POSE_EXT), &pose, false).map_err(io)?;
+            return self.write_entry();
+        }
+        // The pose file goes first: one left beside the new design would belong to the old one.
+        match fs::remove_file(file(&self.dir, &self.id, POSE_EXT)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+            _ => {}
+        }
         let bytes = if self.visibility.is_empty() {
             solidcraft_io::write_design_container(&self.doc)?
         } else {
@@ -295,6 +378,12 @@ impl Snapshot {
             solidcraft_io::write_design_container(&doc)?
         };
         solidcraft_io::write_atomic(&file(&self.dir, &self.id, solidcraft_io::DESIGN_EXT), &bytes, false).map_err(io)?;
+        self.write_entry()
+    }
+
+    /// The entry's `<id>.json`.
+    fn write_entry(&self) -> Result<()> {
+        let io = |e: std::io::Error| EngineError::Other(format!("autosave: {e}"));
         let entry = Entry {
             id: self.id.clone(),
             path: self.path.clone(),
@@ -330,7 +419,17 @@ impl Autosaver {
         let id = format!("{}-{}-{seq}", unix_now(), std::process::id());
         let lock = OpenOptions::new().create(true).truncate(false).write(true).open(file(dir, &id, "lock")).map_err(io)?;
         lock.lock().map_err(io)?;
-        Ok(Autosaver { dir: dir.to_path_buf(), id, interval, lock: Some(lock), last: None, last_at: Instant::now(), has_entry: false, writing: None })
+        Ok(Autosaver {
+            dir: dir.to_path_buf(),
+            id,
+            interval,
+            lock: Some(lock),
+            last: None,
+            full: None,
+            last_at: Instant::now(),
+            has_entry: false,
+            writing: None,
+        })
     }
 
     /// Autosave now if the design has unsaved changes not written yet (and drop the entry when
@@ -339,7 +438,7 @@ impl Autosaver {
         self.finish(s, true)?;
         let Some(snapshot) = self.begin(s) else { return Ok(false) };
         let written = snapshot.write();
-        self.written(s, snapshot.doc, snapshot.visibility, written)?;
+        self.written(s, snapshot.doc, snapshot.visibility, snapshot.pose, written)?;
         Ok(true)
     }
 
@@ -365,20 +464,20 @@ impl Autosaver {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (tx, rx) = std::sync::mpsc::channel();
-            let (doc, visibility) = (snapshot.doc.clone(), snapshot.visibility.clone());
+            let (doc, visibility, pose) = (snapshot.doc.clone(), snapshot.visibility.clone(), snapshot.pose);
             let started = std::thread::Builder::new().name("autosave".into()).spawn(move || {
                 let _ = tx.send(snapshot.write());
             });
             match started {
                 Ok(_) => {
-                    self.writing = Some(Writing { doc, visibility, done: rx });
+                    self.writing = Some(Writing { doc, visibility, pose, done: rx });
                     Ok(true)
                 }
                 // No thread to write on: write here, as before.
                 Err(_) => {
-                    let snapshot = Snapshot { dir: self.dir.clone(), id: self.id.clone(), doc, visibility, path: s.path.clone() };
+                    let snapshot = Snapshot { dir: self.dir.clone(), id: self.id.clone(), doc, visibility, path: s.path.clone(), pose };
                     let written = snapshot.write();
-                    self.written(s, snapshot.doc, snapshot.visibility, written)?;
+                    self.written(s, snapshot.doc, snapshot.visibility, snapshot.pose, written)?;
                     Ok(true)
                 }
             }
@@ -386,7 +485,7 @@ impl Autosaver {
         #[cfg(target_arch = "wasm32")]
         {
             let written = snapshot.write();
-            self.written(s, snapshot.doc, snapshot.visibility, written)?;
+            self.written(s, snapshot.doc, snapshot.visibility, snapshot.pose, written)?;
             Ok(true)
         }
     }
@@ -397,12 +496,13 @@ impl Autosaver {
         self.last_at = Instant::now();
         if !s.is_dirty() {
             if self.has_entry {
-                for ext in ["json"].into_iter().chain(solidcraft_io::DESIGN_EXTS) {
+                for ext in entry_exts() {
                     let _ = fs::remove_file(file(&self.dir, &self.id, ext));
                 }
                 self.has_entry = false;
             }
             self.last = None;
+            self.full = None;
             // Crash replays start from the saved file (or a new design) from here.
             crate::crash::rebased(s, s.path.as_deref().map(Path::new), false);
             return None;
@@ -410,7 +510,15 @@ impl Autosaver {
         if self.last.as_ref().is_some_and(|(l, v)| (Arc::ptr_eq(l, &s.doc) || **l == *s.doc) && *v == s.visibility) {
             return None;
         }
-        Some(Snapshot { dir: self.dir.clone(), id: self.id.clone(), doc: s.doc.clone(), visibility: s.visibility.clone(), path: s.path.clone() })
+        let pose = self.has_entry && self.full.as_ref().is_some_and(|(base, v)| *v == s.visibility && only_pose_differs(base, &s.doc));
+        Some(Snapshot {
+            dir: self.dir.clone(),
+            id: self.id.clone(),
+            doc: s.doc.clone(),
+            visibility: s.visibility.clone(),
+            path: s.path.clone(),
+            pose,
+        })
     }
 
     /// The running write's outcome, once it has one (`wait`: wait for it). True when no write
@@ -429,18 +537,22 @@ impl Autosaver {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(EngineError::Other("autosave: the writer stopped".into())),
             }
         };
-        self.written(s, w.doc, w.visibility, outcome)?;
+        self.written(s, w.doc, w.visibility, w.pose, outcome)?;
         Ok(true)
     }
 
-    /// A write of `doc` (with `visibility`) ended with `outcome`.
-    fn written(&mut self, s: &Session, doc: Arc<Document>, visibility: crate::Visibility, outcome: Result<()>) -> Result<()> {
+    /// A write of `doc` (with `visibility`; `pose`: its pose alone) ended with `outcome`.
+    fn written(&mut self, s: &Session, doc: Arc<Document>, visibility: crate::Visibility, pose: bool, outcome: Result<()>) -> Result<()> {
         outcome?;
         self.has_entry = true;
         // Crash replays start from this autosave from here, unless the design changed while it
-        // was written: the journal then keeps the commands since its older start.
-        if Arc::ptr_eq(&s.doc, &doc) {
-            crate::crash::rebased(s, Some(&file(&self.dir, &self.id, solidcraft_io::DESIGN_EXT)), true);
+        // was written: the journal then keeps the commands since its older start. A pose file is
+        // not a design a replay can start from: the journal keeps the commands since the full one.
+        if !pose {
+            if Arc::ptr_eq(&s.doc, &doc) {
+                crate::crash::rebased(s, Some(&file(&self.dir, &self.id, solidcraft_io::DESIGN_EXT)), true);
+            }
+            self.full = Some((doc.clone(), visibility.clone()));
         }
         self.last = Some((doc, visibility));
         Ok(())
@@ -453,7 +565,7 @@ impl Autosaver {
         if let Some(w) = self.writing.take() {
             let _ = w.done.recv();
         }
-        for ext in ["json"].into_iter().chain(solidcraft_io::DESIGN_EXTS) {
+        for ext in entry_exts() {
             let _ = fs::remove_file(file(&self.dir, &self.id, ext));
         }
         self.lock = None;
@@ -557,6 +669,67 @@ mod tests {
         assert_eq!(entry.features, 1);
         remove(&d, &entry.id).unwrap();
         assert!(orphans(&d).is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Driving joints after an autosave writes only the pose (`<id>.pose.json`), not the whole
+    /// design again: a factory model's full autosave takes a minute and gigabytes of memory, and a
+    /// live link moves its joints many times a second. Recovering gives the design as driven; a
+    /// change that is more than a pose writes the design in full and drops the pose file.
+    #[test]
+    fn a_pose_change_autosaves_the_pose_and_recovers_it() {
+        let d = dir("pose");
+        let mut s = Session::default();
+        for name in ["Leaf A", "Leaf B"] {
+            for (cmd, p) in [
+                ("component.activate", json!({"component": "root"})),
+                ("component.create", json!({"name": name})),
+                ("solid.box", json!({"length": 40, "width": 30, "height": 3, "corner": [0, 0, 0]})),
+                ("solid.cylinder", json!({"base": [0, 33, 4], "axis": [1, 0, 0], "radius": 4, "height": 40, "operation": "new"})),
+            ] {
+                s.execute(cmd, &p).unwrap();
+            }
+        }
+        s.execute("component.activate", &json!({"component": "root"})).unwrap();
+        s.execute("occurrence.ground", &json!({"occurrence": "Leaf A:1", "grounded": true})).unwrap();
+        s.execute(
+            "joint.create",
+            &json!({"type": "revolute", "name": "Hinge", "a": {"occurrence": "Leaf A:1", "circle": [1, 37, 4]},
+                "b": {"occurrence": "Leaf B:1", "circle": [1, 37, 4]}, "limits": [["0 deg", "180 deg"]]}),
+        )
+        .unwrap();
+        let mut a = Autosaver::new(&d, Duration::from_secs(3600)).unwrap();
+        assert!(a.save(&s).unwrap());
+        let design = file(&d, &a.id, solidcraft_io::DESIGN_EXT);
+        let pose = file(&d, &a.id, POSE_EXT);
+        let full = fs::read(&design).unwrap();
+        assert!(!pose.exists(), "a full autosave has no pose file");
+        s.execute("joint.drive", &json!({"joint": "Hinge", "value": 60, "quiet": true})).unwrap();
+        assert!(a.save(&s).unwrap());
+        assert!(pose.is_file(), "the drive is written as a pose");
+        assert_eq!(fs::read(&design).unwrap(), full, "the design file is left as it was");
+        s.execute("joint.drive", &json!({"joint": "Hinge", "value": 90, "quiet": true})).unwrap();
+        assert!(a.save(&s).unwrap());
+        assert_eq!(fs::read(&design).unwrap(), full, "still a pose against the same full autosave");
+        let id = a.id.clone();
+        drop(a);
+        let (doc, _) = load(&d, &id).unwrap();
+        assert_eq!(doc, *s.doc, "recovered as driven");
+        // More than a pose: the design is written in full and the pose file goes.
+        let mut a = Autosaver::new(&d, Duration::from_secs(3600)).unwrap();
+        assert!(a.save(&s).unwrap());
+        s.execute("joint.drive", &json!({"joint": "Hinge", "value": 30, "quiet": true})).unwrap();
+        assert!(a.save(&s).unwrap());
+        assert!(file(&d, &a.id, POSE_EXT).is_file());
+        s.execute("solid.box", &json!({"length": 5, "width": 5, "height": 5, "corner": [100, 0, 0]})).unwrap();
+        assert!(a.save(&s).unwrap());
+        assert!(!file(&d, &a.id, POSE_EXT).exists(), "a full autosave drops the pose file");
+        let id = a.id.clone();
+        drop(a);
+        let (doc, _) = load(&d, &id).unwrap();
+        assert_eq!(doc, *s.doc);
+        remove(&d, &id).unwrap();
+        remove(&d, &orphans(&d).first().map(|e| e.id.clone()).unwrap_or_default()).ok();
         let _ = fs::remove_dir_all(&d);
     }
 
