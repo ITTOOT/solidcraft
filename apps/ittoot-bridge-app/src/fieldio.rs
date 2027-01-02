@@ -7,7 +7,9 @@
 //!
 //! Options: `--twin-simio <SimIo.exe>` (else found above the contract), `--twin-ms 100`, `--twin-seconds N` (0: until the stop file),
 //! `--twin-watch name,name` (report every write of these rows), `--twin-set <address|name|member>=<value>` (hold an input; repeatable),
-//! `--twin-stop-file <path>` (the run ends when it exists), `--twin-quiet-outputs` (no output-change lines), `--twin-log <file>`.
+//! `--twin-stop-file <path>` (the run ends when it exists), `--twin-quiet-outputs` (no output-change lines), `--twin-log <file>`,
+//! `--twin-person <file>`: a PERSON'S requests, one a line, read as the file grows (`put T1`, `press T1`, `take T27`, `press T27`,
+//! `unhook 0`). The twin never plays the operator (owner 2027-01-02): no jig comes or goes and no station pushbutton is pressed otherwise.
 //!
 //! The 3D model follows the PLC's real I/O: `--twin-solidcraft <control port> --twin-model <design.json> [--twin-map <model_map.json>]`
 //! (`ittoot_bridge::twinmodel`). The transporters' joints follow the twin's drives (which answer the PLC's telegrams), the mapped parts
@@ -156,6 +158,7 @@ pub fn cli(args: &[String]) -> i32 {
         seconds: num("--twin-seconds", 0.0),
         watch: arg(args, "--twin-watch").map(|w| w.split(',').map(str::to_string).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
         show_outputs: !args.iter().any(|a| a == "--twin-quiet-outputs"),
+        person: arg(args, "--twin-person").map(PathBuf::from),
     };
     let stop_file = arg(args, "--twin-stop-file").map(PathBuf::from);
     let stop = || stop_file.as_ref().is_some_and(|p| p.exists());
