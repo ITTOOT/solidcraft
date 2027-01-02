@@ -170,10 +170,26 @@ async function sweep() {
   }
 }
 
+// ITTOOT fork-only change (not upstream): ask to take over again until it happens. Chrome takes over
+// by stopping the old worker first; a page request that comes meanwhile starts the old worker again,
+// and Chrome then drops the takeover until a worker is stopped for being idle, about 30 s later. A page
+// moved to this worker only then can have its requests sent past it, to the network (web-offline step 13).
+// Asked again while this worker still waits, Chrome tries again.
+function takeOver() {
+  const again = () => {
+    const state = self.serviceWorker?.state;
+    if (state !== "installing" && state !== "installed") return;
+    self.skipWaiting().catch(() => {});
+    setTimeout(again, 1000);
+  };
+  setTimeout(again, 1000);
+  return self.skipWaiting();
+}
+
 self.addEventListener("install", (event) => {
   // Clean up first: a page open for days sees updates (and failed ones) without any launch.
   const install = () => sweep().catch(() => {}).then(() => keep(VERSION, FILES));
-  event.waitUntil(RETIRE ? self.skipWaiting() : install().then(() => launched().catch(() => {})).then(() => self.skipWaiting()));
+  event.waitUntil(RETIRE ? self.skipWaiting() : install().then(() => launched().catch(() => {})).then(takeOver));
 });
 
 self.addEventListener("activate", (event) => {
